@@ -1,2 +1,18 @@
+# Environments
 .venv/
+venv/
 .env
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated traces & logs
+traces/
+logs/*.log
