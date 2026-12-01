@@ -76,8 +76,17 @@ Each item in the returned list has the exact structure:
 
 An empty list (`[]`) means the search succeeded but returned no usable results. Technical failures always raise a `SearchError` subclass rather than returning `[]`.
 
+## Security & Validation Considerations
+
+- **Query validation**: Rejects `None`, non-strings, empty/whitespace-only queries, queries exceeding `SEARCH_MAX_QUERY_LENGTH`, and invalid Unicode control characters (`Cc` except `\t`, `\n`, `\r`) before calling `ddgs`.
+- **URL filtering**: `_parse_valid_http_url()` accepts only `http` and `https` URLs with a valid hostname, rejecting `javascript:`, `ftp://`, `mailto:`, and relative URLs.
+- **Safe logging**: Logs only an 80-character query preview (`_query_preview`) and never logs raw provider responses or credentials.
+- **Untrusted results**: Search snippets and URLs come from external search engines and are passed to `read` or the LLM strictly as data.
+
 ## Running Tests
 
 ```bash
 python -m pytest tests/test_tools.py -v
 ```
+
+`tests/test_tools.py` contains **58 unit tests** (with mocked `DDGS` clients and no live internet dependency) covering default/configured `max_results`, query validation (including Arabic/Unicode and operators), config validation, response normalization/deduplication, error mapping, retries/backoff, `retry_after`, and logging.
