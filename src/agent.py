@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import time
-from typing import Any, Callable
+from typing import Any
 
 from src import config
 from src.action_parser import ActionParsingError, parse_action, parse_step
@@ -31,7 +32,11 @@ class AgentResult:
     trace_path: Path | None = None
 
 
-def _default_ollama_llm(model: str, temperature: float) -> Callable[[str], str]:
+def _default_ollama_llm(
+    model: str,
+    temperature: float,
+    stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
+) -> Callable[[str], str]:
     """Build a synchronous LLM callable backed by ``ollama.chat``."""
 
     def _call(prompt: str) -> str:
@@ -42,10 +47,14 @@ def _default_ollama_llm(model: str, temperature: float) -> Callable[[str], str]:
                 "The 'ollama' package is required when no custom llm_fn is provided."
             ) from exc
 
+        options: dict[str, Any] = {"temperature": temperature}
+        if stop:
+            options["stop"] = list(stop)
+
         response = ollama.chat(
             model=model,
             messages=[{"role": "user", "content": prompt}],
-            options={"temperature": temperature},
+            options=options,
         )
         return response["message"]["content"]
 
@@ -64,6 +73,7 @@ class ReActController:
         temperature: float = config.AGENT_TEMPERATURE,
         trace_dir: str | Path | None = config.AGENT_TRACE_DIR,
         save_trace: bool = True,
+        stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
     ) -> None:
         if not isinstance(max_steps, int) or max_steps < 1:
             raise ValueError(f"max_steps must be a positive integer, got {max_steps!r}.")
@@ -71,7 +81,10 @@ class ReActController:
         self.model = model
         self.max_steps = max_steps
         self.temperature = temperature
-        self.llm_fn = llm_fn or _default_ollama_llm(model=model, temperature=temperature)
+        self.stop = tuple(stop) if stop is not None else None
+        self.llm_fn = llm_fn or _default_ollama_llm(
+            model=model, temperature=temperature, stop=self.stop
+        )
         self.registry = registry if registry is not None else create_default_registry()
         self.trace_dir = trace_dir
         self.save_trace = save_trace
@@ -138,7 +151,7 @@ class ReActController:
                 )
 
             try:
-                parsed = parse_step(raw_response)
+                parsed = parse_step(raw_response, stop=self.stop)
             except ActionParsingError as exc:
                 obs = (
                     f"Invalid response format ({exc}). "
@@ -209,6 +222,7 @@ def react(
     max_steps: int = config.AGENT_MAX_STEPS,
     trace_dir: str | Path | None = config.AGENT_TRACE_DIR,
     save_trace: bool = True,
+    stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
 ) -> AgentResult:
     """Run the ReAct controller on a single question."""
     controller = ReActController(
@@ -218,5 +232,6 @@ def react(
         max_steps=max_steps,
         trace_dir=trace_dir,
         save_trace=save_trace,
+        stop=stop,
     )
     return controller.run(question)
