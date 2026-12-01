@@ -10,6 +10,7 @@ SEARCH_TIMEOUT: float = 10.0         # Per-request timeout (seconds) passed to D
 SEARCH_MAX_QUERY_LENGTH: int = 500   # Maximum accepted query length in characters
 SEARCH_MAX_RETRIES: int = 2          # Additional retry attempts on transient errors
 SEARCH_RETRY_DELAY: float = 1.0      # Initial exponential backoff delay (seconds)
+SEARCH_MAX_RETRY_DELAY: float = 30.0 # Maximum clamped retry delay (seconds)
 SEARCH_BACKEND: str = "auto"         # ddgs text backend ("auto" enables fallback)
 
 # ReAct Controller configuration (used by src/agent.py and src/trace_logger.py)
@@ -19,6 +20,9 @@ AGENT_TEMPERATURE: float = 0.0       # Deterministic sampling temperature
 AGENT_PAGE_MAX_CHARS: int = 3000     # Default page character budget
 AGENT_TRACE_DIR: str = "traces"      # Output directory for JSON execution traces
 AGENT_STOP_SEQUENCES: tuple[str, ...] = ("Observation:",)  # Stop sequences for LLM calls
+OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"  # Default OpenRouter API base URL
+OPENROUTER_DEFAULT_MODEL: str = "nvidia/nemotron-3.5-super-vl:free"  # Default OpenRouter model slug
+OPENROUTER_TIMEOUT: float = 60.0     # Default OpenRouter request timeout (seconds)
 
 # Read Tool configuration (validated by src/tools/read.py)
 READ_TIMEOUT: float = 10.0                 # Connect and read timeout (seconds)

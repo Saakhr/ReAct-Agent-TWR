@@ -16,6 +16,10 @@ _QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
     ("\u2018", "\u2019"),
 )
 
+_INTERVENING_HEADER_PATTERN = (
+    r"[ \t]*(?:Thought\s*:|Action(?!\s+Input\b)\s*:|Observation\s*:|Final\s+Answer\s*:)"
+)
+
 
 class ActionParsingError(Exception):
     """Raised when the LLM response cannot be parsed into a valid action."""
@@ -105,7 +109,7 @@ def _find_label_boundary(
     return None
 
 
-def _truncate_at_stop(
+def truncate_at_stop(
     response: str,
     stop: Sequence[str] | None = DEFAULT_STOP_SEQUENCES,
 ) -> str:
@@ -126,6 +130,14 @@ def _truncate_at_stop(
             earliest = pos
 
     return response[:earliest] if earliest is not None else response
+
+
+def _truncate_at_stop(
+    response: str,
+    stop: Sequence[str] | None = DEFAULT_STOP_SEQUENCES,
+) -> str:
+    """Backward-compatible internal alias for :func:`truncate_at_stop`."""
+    return truncate_at_stop(response, stop=stop)
 
 
 def _has_unescaped_quote(text: str, quote: str) -> bool:
@@ -162,10 +174,22 @@ def _strip_matching_quotes(value: str) -> str:
     return cleaned
 
 
+def _strip_markdown_wrappers(value: str) -> str:
+    """Strip balanced outer markdown ``**`` and backtick wrappers."""
+    cleaned = value.strip()
+    while cleaned:
+        if len(cleaned) >= 4 and cleaned.startswith("**") and cleaned.endswith("**"):
+            cleaned = cleaned[2:-2].strip()
+        elif len(cleaned) >= 2 and cleaned.startswith("`") and cleaned.endswith("`"):
+            cleaned = cleaned[1:-1].strip()
+        else:
+            break
+    return cleaned
+
+
 def _normalize_action_name(raw_name: str) -> str:
     """Normalize tool names case-insensitively while keeping ``Finish`` canonical."""
-    cleaned = raw_name.strip().strip("`*")
-    cleaned = cleaned.strip()
+    cleaned = _strip_markdown_wrappers(raw_name)
     if not cleaned:
         raise ActionParsingError("Parsed action name is empty.")
     if cleaned.lower() == "finish":
@@ -180,9 +204,9 @@ def parse_thought(
     """Extract the ``Thought:`` text from an LLM response, or ``""`` if absent."""
     if not isinstance(response, str):
         return ""
-    bounded = _truncate_at_stop(response, stop=stop)
+    bounded = truncate_at_stop(response, stop=stop)
     match = re.search(
-        r"^Thought\s*:\s*(.+?)(?=^(?:Action|Final\s+Answer)\s*:|\Z)",
+        r"^Thought[ \t]*:(.*?)(?=^(?:Action|Final\s+Answer)\s*:|\Z)",
         bounded,
         re.MULTILINE | re.IGNORECASE | re.DOTALL,
     )
@@ -208,7 +232,8 @@ def parse_action(
            Thought: I need to search for Python.
            Action: search("Python programming language")
 
-    3. Final answer termination (either ``Final Answer:`` or ``Action: Finish``)::
+    3. Final answer termination (``Final Answer:``, ``Action: Finish``,
+       or ``Action: Finish`` followed by ``Final Answer:``)::
 
            Thought: I now know the final answer.
            Final Answer: Python is a programming language.
@@ -218,16 +243,16 @@ def parse_action(
     outer wrapper quotes around tool arguments are removed.
     """
     _validate_response(response)
-    bounded = _truncate_at_stop(response, stop=stop)
+    bounded = truncate_at_stop(response, stop=stop)
     _validate_response(bounded)
 
     final_match = re.search(
-        r"^Final\s+Answer\s*:\s*(.+)\Z",
+        r"^Final\s+Answer[ \t]*:(.*)\Z",
         bounded,
         re.MULTILINE | re.IGNORECASE | re.DOTALL,
     )
     action_match = re.search(
-        r"^Action\s*:\s*(.+?)$", bounded, re.MULTILINE | re.IGNORECASE
+        r"^Action[ \t]*:[ \t]*(.+?)$", bounded, re.MULTILINE | re.IGNORECASE
     )
 
     # Prefer Final Answer only when no Action precedes it.
@@ -244,22 +269,30 @@ def parse_action(
             "Could not find 'Action: <tool_name>' or 'Final Answer:' in the LLM response."
         )
 
-    raw_action = action_match.group(1).strip().strip("`")
+    raw_action = _strip_markdown_wrappers(action_match.group(1))
     if not raw_action:
         raise ActionParsingError("Parsed action name is empty.")
 
-    # Check for explicit "Action Input: <value>" (stop before any unquoted trailing ReAct label)
+    # Check function-call syntax on the Action line before scanning for Action Input.
+    call_match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\((.*)\)$", raw_action)
+    if call_match is not None:
+        tool_name = _normalize_action_name(call_match.group(1))
+        tool_arg = _strip_matching_quotes(call_match.group(2))
+        return {"action": tool_name, "action_input": tool_arg}
+
+    # Scope Action Input search to before the next intervening step header.
+    after_action = bounded[action_match.end() :]
+    intervening = _find_label_boundary(after_action, _INTERVENING_HEADER_PATTERN)
+    action_scope = after_action[:intervening] if intervening is not None else after_action
+
     action_input_match = re.search(
-        r"^Action\s+Input\s*:\s*(.+)\Z",
-        bounded[action_match.end() :],
+        r"^Action\s+Input[ \t]*:(.*)\Z",
+        action_scope,
         re.MULTILINE | re.IGNORECASE | re.DOTALL,
     )
     if action_input_match is not None:
         raw_input = action_input_match.group(1)
-        trailing_label = _find_label_boundary(
-            raw_input,
-            r"[ \t]*(?:Thought|Action|Observation|Final\s+Answer)\s*:",
-        )
+        trailing_label = _find_label_boundary(raw_input, _INTERVENING_HEADER_PATTERN)
         if trailing_label is not None:
             raw_input = raw_input[:trailing_label]
         if raw_input.strip():
@@ -268,12 +301,17 @@ def parse_action(
                 "action_input": _strip_matching_quotes(raw_input),
             }
 
-    # Check for function-call syntax: tool_name(argument)
-    call_match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\((.*)\)$", raw_action)
-    if call_match is not None:
-        tool_name = _normalize_action_name(call_match.group(1))
-        tool_arg = _strip_matching_quotes(call_match.group(2))
-        return {"action": tool_name, "action_input": tool_arg}
+    # Support "Action: Finish" followed by "Final Answer: <text>".
+    normalized_action = _normalize_action_name(raw_action)
+    if (
+        normalized_action == "Finish"
+        and final_match is not None
+        and final_match.start() > action_match.start()
+    ):
+        final_answer = final_match.group(1).strip()
+        if not final_answer:
+            raise ActionParsingError("Parsed 'Final Answer:' is empty.")
+        return {"action": "Finish", "action_input": final_answer}
 
     raise ActionParsingError(
         "Could not find 'Action Input: <value>' or 'tool(arg)' syntax in the LLM response."

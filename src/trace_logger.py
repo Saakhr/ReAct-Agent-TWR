@@ -45,6 +45,7 @@ class TraceLogger:
         self.started_at: str = datetime.now(timezone.utc).isoformat()
         self._start_mono: float = time.monotonic()
         self.finished_at: str | None = None
+        self._duration_seconds: float | None = None
         self.status: str = "running"
         self.final_answer: str | None = None
         self.steps: list[TraceStep] = []
@@ -81,11 +82,16 @@ class TraceLogger:
         self.status = status
         self.final_answer = final_answer
         self.finished_at = datetime.now(timezone.utc).isoformat()
+        self._duration_seconds = round(time.monotonic() - self._start_mono, 4)
         return self.to_dict()
 
     def to_dict(self) -> dict[str, Any]:
         """Return the full trace as a JSON-serializable dictionary."""
-        elapsed = round(time.monotonic() - self._start_mono, 4)
+        elapsed = (
+            self._duration_seconds
+            if self._duration_seconds is not None
+            else round(time.monotonic() - self._start_mono, 4)
+        )
         return {
             "run_id": self.run_id,
             "question": self.question,

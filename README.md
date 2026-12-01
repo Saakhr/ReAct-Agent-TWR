@@ -48,13 +48,13 @@ ReAct-Agent-TWR/
 ├── READ_TOOL.md              # Web Read Tool & SSRF protection docs
 ├── CALC_TOOL.md              # AST Calculator Tool docs
 ├── TESTING.md                # Test suite guide and verified results
-├── requirements.txt          # Python dependencies
-├── .env.example              # Environment variable template (currently empty)
+├── requirements.txt          # Pinned Python dependencies
+├── .env.example              # Environment variable template (Ollama / OpenRouter)
 ├── .gitignore                # Ignored caches, .venv/, .env, traces/
 ├── data/
 │   └── questions.csv         # 30-question benchmark dataset
 ├── src/
-│   ├── main.py               # CLI entry point (placeholder, not yet implemented)
+│   ├── main.py               # CLI & interactive REPL with live terminal streaming
 │   ├── config.py             # Central configuration constants
 │   ├── agent.py              # ReActController, AgentResult, react()
 │   ├── prompts.py            # REACT_SYSTEM_PROMPT, build_react_prompt()
@@ -89,13 +89,16 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Core dependencies in `requirements.txt`:
-- `ddgs>=9.16.1,<10.0.0` (DuckDuckGo search)
-- `requests>=2.34.2,<3.0.0` (HTTP fetching for `read`)
-- `beautifulsoup4>=4.15.0,<5.0.0` (HTML extraction for `read`)
-- `pytest>=8.4.1,<10.0.0` (unit and integration testing)
+Core dependencies in `requirements.txt` (pinned exact versions):
+- `ddgs==9.16.1` (DuckDuckGo search)
+- `requests==2.34.2` (HTTP fetching for `read`)
+- `beautifulsoup4==4.15.0` (HTML extraction for `read`)
+- `ollama==0.6.4` (local Ollama backend)
+- `openai==3.61.0` (OpenAI-compatible client used for OpenRouter)
+- `python-dotenv==1.2.4` (`.env` configuration loading)
+- `pytest==9.2.0` (unit and integration testing)
 
-For live LLM runs with the default Ollama backend (`AGENT_DEFAULT_MODEL = "llama3"`), install `ollama` (`pip install ollama`) and ensure a local Ollama server is running with `llama3` pulled.
+For local runs with Ollama (`AGENT_DEFAULT_MODEL = "llama3"`), ensure an Ollama server is running with `llama3` pulled. For OpenRouter runs, copy `.env.example` to `.env`, set `OPENROUTER_API_KEY`, and pass `--provider openrouter` (or set `REACT_PROVIDER=openrouter`).
 
 ---
 
@@ -115,6 +118,18 @@ math_res = calc("(10 + 5) * 4")  # {'success': True, 'expression': '(10 + 5) * 4
 ```
 
 ### Run the ReAct Agent
+```bash
+# CLI single-question run with live Thought / Action / Observation streaming (Ollama default)
+python -m src.main "What is (25 * 4) + 17?"
+
+# CLI run using OpenRouter (reads OPENROUTER_API_KEY / OPENROUTER_MODEL from .env)
+python -m src.main --provider openrouter "What is (25 * 4) + 17?"
+
+# Interactive REPL mode
+python -m src.main
+```
+
+Or from Python:
 ```python
 from src.agent import react
 
@@ -126,16 +141,15 @@ print(result.status, "->", result.answer)
 ```bash
 python -m pytest -v
 ```
-*(All **202 tests** pass using mocked network, DNS, and LLM calls; see [TESTING.md](TESTING.md).)*
 
 ### Evaluation Status
-`src/main.py`, `src/evaluation/run_eval.py`, and `src/evaluation/metrics.py` are currently empty placeholders; automated evaluation over `data/questions.csv` is not yet implemented.
+`src/evaluation/run_eval.py` and `src/evaluation/metrics.py` are currently empty placeholders; automated evaluation over `data/questions.csv` is not yet implemented.
 
 ---
 
 ## Known Limitations
 
-- `src/main.py` and `src/evaluation/` are not implemented yet.
+- `src/evaluation/` is not implemented yet.
 - `search` depends on third-party search engines (`ddgs`), which may throttle or return `202` depending on network/IP.
 - `read` uses `requests` after `socket.getaddrinfo()`, so DNS rebinding between check and TCP connect (TOCTOU) is a documented limitation.
 - `calc` supports standard arithmetic operators only (no scientific functions like `sin`/`sqrt`) and uses IEEE-754 floats.

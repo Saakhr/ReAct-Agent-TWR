@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import time
 from typing import Any
 
 from src import config
-from src.action_parser import ActionParsingError, parse_action, parse_step
+from src.action_parser import ActionParsingError, parse_step, truncate_at_stop
 from src.prompts import build_react_prompt
 from src.tools.registry import (
     ToolExecutionError,
@@ -74,8 +75,9 @@ class ReActController:
         trace_dir: str | Path | None = config.AGENT_TRACE_DIR,
         save_trace: bool = True,
         stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        if not isinstance(max_steps, int) or max_steps < 1:
+        if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
             raise ValueError(f"max_steps must be a positive integer, got {max_steps!r}.")
 
         self.model = model
@@ -88,6 +90,19 @@ class ReActController:
         self.registry = registry if registry is not None else create_default_registry()
         self.trace_dir = trace_dir
         self.save_trace = save_trace
+        self.on_event = on_event
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        if self.on_event is not None:
+            self.on_event(event)
+
+    def _append_history(
+        self, history: str, raw_response: str, observation: str
+    ) -> str:
+        truncated = truncate_at_stop(raw_response, stop=self.stop).rstrip()
+        if truncated:
+            return f"{history}{truncated}\nObservation: {observation}\n"
+        return f"{history}Observation: {observation}\n"
 
     def _finalize(
         self,
@@ -124,6 +139,13 @@ class ReActController:
 
         for step_num in range(1, self.max_steps + 1):
             step_start = time.monotonic()
+            self._emit(
+                {
+                    "event": "step_start",
+                    "step": step_num,
+                    "max_steps": self.max_steps,
+                }
+            )
             prompt = build_react_prompt(
                 question=clean_question,
                 history=history,
@@ -133,6 +155,8 @@ class ReActController:
             try:
                 raw_response = self.llm_fn(prompt)
             except Exception as exc:
+                err_msg = f"LLM call failed: {exc}"
+                self._emit({"event": "error", "step": step_num, "error": err_msg})
                 logger.log_step(
                     step=step_num,
                     thought="",
@@ -140,7 +164,7 @@ class ReActController:
                     action_input=None,
                     observation=None,
                     raw_response="",
-                    error=f"LLM call failed: {exc}",
+                    error=err_msg,
                     duration_seconds=time.monotonic() - step_start,
                 )
                 return self._finalize(
@@ -157,7 +181,15 @@ class ReActController:
                     f"Invalid response format ({exc}). "
                     "Respond with Thought, Action, Action Input, or Final Answer."
                 )
-                history += f"{raw_response.rstrip()}\nObservation: {obs}\n"
+                self._emit(
+                    {
+                        "event": "parse_error",
+                        "step": step_num,
+                        "error": str(exc),
+                        "observation": obs,
+                    }
+                )
+                history = self._append_history(history, raw_response, obs)
                 logger.log_step(
                     step=step_num,
                     thought="",
@@ -170,7 +202,22 @@ class ReActController:
                 )
                 continue
 
+            self._emit(
+                {
+                    "event": "thought",
+                    "step": step_num,
+                    "thought": parsed.thought,
+                }
+            )
+
             if parsed.action.lower() == "finish":
+                self._emit(
+                    {
+                        "event": "final_answer",
+                        "step": step_num,
+                        "answer": parsed.action_input,
+                    }
+                )
                 logger.log_step(
                     step=step_num,
                     thought=parsed.thought,
@@ -187,14 +234,42 @@ class ReActController:
                     status="success",
                 )
 
+            self._emit(
+                {
+                    "event": "action",
+                    "step": step_num,
+                    "action": parsed.action,
+                    "action_input": parsed.action_input,
+                }
+            )
+
             error_msg: str | None = None
             try:
                 observation = self.registry.execute(parsed.action, parsed.action_input)
             except (ToolNotFoundError, ToolExecutionError) as exc:
                 error_msg = str(exc)
                 observation = f"Error: {exc}"
+            else:
+                try:
+                    payload = json.loads(observation)
+                except (TypeError, ValueError):
+                    payload = None
+                if isinstance(payload, dict) and payload.get("success") is False:
+                    error_msg = str(
+                        payload.get("error")
+                        or f"Tool '{parsed.action}' returned failure."
+                    )
 
-            history += f"{raw_response.rstrip()}\nObservation: {observation}\n"
+            self._emit(
+                {
+                    "event": "observation",
+                    "step": step_num,
+                    "action": parsed.action,
+                    "observation": observation,
+                    "error": error_msg,
+                }
+            )
+            history = self._append_history(history, raw_response, observation)
             logger.log_step(
                 step=step_num,
                 thought=parsed.thought,
@@ -206,6 +281,13 @@ class ReActController:
                 duration_seconds=time.monotonic() - step_start,
             )
 
+        self._emit(
+            {
+                "event": "max_steps_reached",
+                "step": self.max_steps,
+                "answer": "Max steps reached.",
+            }
+        )
         return self._finalize(
             logger=logger,
             question=clean_question,
@@ -223,6 +305,8 @@ def react(
     trace_dir: str | Path | None = config.AGENT_TRACE_DIR,
     save_trace: bool = True,
     stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    temperature: float = config.AGENT_TEMPERATURE,
 ) -> AgentResult:
     """Run the ReAct controller on a single question."""
     controller = ReActController(
@@ -230,8 +314,10 @@ def react(
         registry=registry,
         model=model,
         max_steps=max_steps,
+        temperature=temperature,
         trace_dir=trace_dir,
         save_trace=save_trace,
         stop=stop,
+        on_event=on_event,
     )
     return controller.run(question)

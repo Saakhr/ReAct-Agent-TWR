@@ -422,24 +422,49 @@ def _read_bounded_body(response: requests.Response, max_bytes: int) -> bytes:
     return body
 
 
+def _extract_declared_charset(response: requests.Response) -> str | None:
+    """Return explicit ``charset`` parameter from ``Content-Type``, or ``None``."""
+    raw_ct = response.headers.get("Content-Type", "")
+    if not isinstance(raw_ct, str) or ";" not in raw_ct:
+        return None
+    for part in raw_ct.split(";")[1:]:
+        key, sep, value = part.partition("=")
+        if sep and key.strip().lower() == "charset":
+            charset = value.strip().strip("\"'")
+            if charset:
+                return charset
+    return None
+
+
 def _decode_body(body: bytes, response: requests.Response) -> str:
     """Decode response bytes into a Unicode string without re-reading ``response.content``."""
-    candidates: list[str] = []
-    if isinstance(response.encoding, str) and response.encoding.strip():
-        candidates.append(response.encoding.strip())
+    declared_charset = _extract_declared_charset(response)
+    raw_candidates: list[str] = []
+    if declared_charset is not None:
+        raw_candidates.append(declared_charset)
+    else:
+        raw_candidates.append("utf-8")
 
     try:
         from charset_normalizer import from_bytes
 
         best = from_bytes(body).best()
         if best is not None and best.encoding:
-            candidates.append(best.encoding)
+            raw_candidates.append(best.encoding)
     except ImportError:
         pass
 
-    candidates.extend(["utf-8", "latin-1"])
+    if isinstance(response.encoding, str) and response.encoding.strip():
+        raw_candidates.append(response.encoding.strip())
 
-    for enc in candidates:
+    raw_candidates.extend(["utf-8", "latin-1"])
+
+    seen: set[str] = set()
+    for enc in raw_candidates:
+        key = enc.lower()
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             return body.decode(enc)
         except (LookupError, UnicodeDecodeError):

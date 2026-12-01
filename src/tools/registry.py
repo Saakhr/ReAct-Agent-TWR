@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import importlib
 import json
+import logging
 from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 
 class ToolRegistryError(Exception):
@@ -112,44 +116,42 @@ class ToolRegistry:
         return "\n".join(lines)
 
 
+_DEFAULT_TOOL_SPECS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("src.tools.search", "search", "search", "returns top-3 web results", "query"),
+    (
+        "src.tools.read",
+        "read",
+        "read",
+        "reads a public web page URL and returns extracted text (truncated)",
+        "url",
+    ),
+    ("src.tools.calc", "calc", "calc", "evaluates a math expression", "expression"),
+)
+
+
 def create_default_registry() -> ToolRegistry:
     """Create a ``ToolRegistry`` pre-populated with available project tools."""
     registry = ToolRegistry()
 
-    try:
-        from src.tools.search import search
-
+    for module_path, attr_name, tool_name, description, arg_name in _DEFAULT_TOOL_SPECS:
+        try:
+            module = importlib.import_module(module_path)
+        except ModuleNotFoundError as exc:
+            if exc.name and not exc.name.startswith("src.") and exc.name != "src":
+                logger.warning(
+                    "Skipping default tool '%s': missing third-party dependency '%s'.",
+                    tool_name,
+                    exc.name,
+                )
+                continue
+            raise
+        if not hasattr(module, attr_name):
+            raise ImportError(f"Cannot import name '{attr_name}' from '{module_path}'.")
         registry.register(
-            name="search",
-            fn=search,
-            description="returns top-3 web results",
-            arg_name="query",
+            name=tool_name,
+            fn=getattr(module, attr_name),
+            description=description,
+            arg_name=arg_name,
         )
-    except ImportError:
-        pass
-
-    try:
-        from src.tools.read import read  # type: ignore[attr-defined]
-
-        registry.register(
-            name="read",
-            fn=read,
-            description="reads a public web page URL and returns extracted text (truncated)",
-            arg_name="url",
-        )
-    except ImportError:
-        pass
-
-    try:
-        from src.tools.calc import calc
-
-        registry.register(
-            name="calc",
-            fn=calc,
-            description="evaluates a math expression",
-            arg_name="expression",
-        )
-    except ImportError:
-        pass
 
     return registry

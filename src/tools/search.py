@@ -63,6 +63,7 @@ class _SearchConfig:
     max_query_length: int
     max_retries: int
     retry_delay: float
+    max_retry_delay: float
     backend: str
 
 
@@ -130,6 +131,15 @@ def _load_search_config() -> _SearchConfig:
     retry_delay = _validate_number(
         _get_config_value("SEARCH_RETRY_DELAY"), "SEARCH_RETRY_DELAY", allow_zero=True
     )
+    max_retry_delay = (
+        _validate_number(
+            getattr(config, "SEARCH_MAX_RETRY_DELAY"),
+            "SEARCH_MAX_RETRY_DELAY",
+            allow_zero=True,
+        )
+        if hasattr(config, "SEARCH_MAX_RETRY_DELAY")
+        else 30.0
+    )
     backend = _get_config_value("SEARCH_BACKEND")
     if not isinstance(backend, str) or not backend.strip():
         raise SearchConfigurationError(
@@ -142,6 +152,7 @@ def _load_search_config() -> _SearchConfig:
         max_query_length=max_query_length,
         max_retries=max_retries,
         retry_delay=retry_delay,
+        max_retry_delay=max_retry_delay,
         backend=backend.strip(),
     )
 
@@ -301,7 +312,12 @@ def _classify_exception(exc: Exception) -> tuple[SearchError, bool]:
     return SearchServiceError("Unexpected error during search execution."), False
 
 
-def _compute_retry_delay(base_delay: float, retry_attempt: int, exc: Exception) -> float:
+def _compute_retry_delay(
+    base_delay: float,
+    retry_attempt: int,
+    exc: Exception,
+    max_retry_delay: float = 30.0,
+) -> float:
     """Compute bounded exponential backoff delay, honoring ``retry_after`` if provided."""
     delay = base_delay * (2 ** (retry_attempt - 1))
     retry_after = getattr(exc, "retry_after", None)
@@ -312,7 +328,7 @@ def _compute_retry_delay(base_delay: float, retry_attempt: int, exc: Exception) 
         and float(retry_after) > 0
     ):
         delay = max(delay, float(retry_after))
-    return delay
+    return min(delay, max_retry_delay)
 
 
 def _execute_search(query: str, settings: _SearchConfig) -> list[Any]:
@@ -356,7 +372,9 @@ def _execute_search(query: str, settings: _SearchConfig) -> list[Any]:
                 raise mapped_error
             raise mapped_error from original_error
 
-        delay = _compute_retry_delay(settings.retry_delay, attempt, original_error)
+        delay = _compute_retry_delay(
+            settings.retry_delay, attempt, original_error, settings.max_retry_delay
+        )
         logger.warning(
             "Transient search error on attempt %d/%d (%s). Retrying in %.2fs.",
             attempt,
@@ -415,6 +433,7 @@ def _parse_valid_http_url(raw_url: Any) -> tuple[str, SplitResult] | None:
         return None
     try:
         parsed = urlsplit(clean_url)
+        _ = parsed.port
     except ValueError:
         return None
 

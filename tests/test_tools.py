@@ -51,6 +51,7 @@ def _default_search_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "SEARCH_MAX_QUERY_LENGTH", 500)
     monkeypatch.setattr(config, "SEARCH_MAX_RETRIES", 2)
     monkeypatch.setattr(config, "SEARCH_RETRY_DELAY", 0.0)
+    monkeypatch.setattr(config, "SEARCH_MAX_RETRY_DELAY", 30.0)
     monkeypatch.setattr(config, "SEARCH_BACKEND", "auto")
 
 
@@ -336,6 +337,8 @@ class TestResponseProcessing:
             {"title": "FTP", "href": "ftp://example.com/file", "body": "bad"},
             {"title": "Relative", "href": "/relative/path", "body": "bad"},
             {"title": "Empty", "href": "   ", "body": "bad"},
+            {"title": "Bad Port Alpha", "href": "http://example.com:abc/", "body": "bad"},
+            {"title": "Bad Port Range", "href": "http://example.com:99999/", "body": "bad"},
             {"title": "Valid", "href": "http://example.net/good", "body": "good"},
         ]
         _make_ddgs_mock(monkeypatch, return_value=raw)
@@ -549,6 +552,27 @@ class TestFailuresAndRetries:
 
         assert len(results) == 1
         assert sleep_calls == [5.0]
+
+    def test_retry_after_clamped_to_max_retry_delay(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(config, "SEARCH_MAX_RETRIES", 1)
+        monkeypatch.setattr(config, "SEARCH_RETRY_DELAY", 1.0)
+        monkeypatch.setattr(config, "SEARCH_MAX_RETRY_DELAY", 12.0)
+        sleep_calls: list[float] = []
+        monkeypatch.setattr(search_module.time, "sleep", sleep_calls.append)
+
+        rate_exc = RatelimitException("429 Too Many Requests")
+        rate_exc.retry_after = 3600  # type: ignore[attr-defined]
+        valid_response = [
+            {"title": "OK", "href": "https://example.com", "body": "Done"}
+        ]
+        _make_ddgs_mock(monkeypatch, side_effect=[rate_exc, valid_response])
+
+        results = search("rate limited clamped")
+
+        assert len(results) == 1
+        assert sleep_calls == [12.0]
 
 
 class TestLogging:

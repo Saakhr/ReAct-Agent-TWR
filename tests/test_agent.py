@@ -9,10 +9,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.action_parser import ActionParsingError, parse_action, parse_step
+from src.action_parser import ActionParsingError, parse_action, parse_step, parse_thought
 from src.agent import ReActController, react
 from src.prompts import REACT_SYSTEM_PROMPT, build_react_prompt
-from src.tools.registry import ToolExecutionError, ToolNotFoundError, ToolRegistry
+from src.tools.registry import (
+    ToolExecutionError,
+    ToolNotFoundError,
+    ToolRegistry,
+    create_default_registry,
+)
 from src.trace_logger import TraceLogger
 
 
@@ -383,3 +388,205 @@ def test_default_ollama_llm_passes_stop_observation(
         "temperature": 0.0,
         "stop": ["Observation:"],
     }
+
+
+def test_parse_action_multi_step_function_call_and_intervening_headers() -> None:
+    multi_fn = (
+        'Thought: Step 1.\nAction: search("a")\n'
+        "Thought: Step 2.\nAction: calc\nAction Input: 1+1"
+    )
+    assert parse_action(multi_fn) == {"action": "search", "action_input": "a"}
+    assert parse_action(
+        'Action: search("a")\nThought: Step 2.\nAction: calc\nAction Input: 1+1'
+    ) == {"action": "search", "action_input": "a"}
+
+    missing_input_with_thought = (
+        "Action: search\nThought: wait\nAction: calc\nAction Input: 1+1"
+    )
+    with pytest.raises(ActionParsingError):
+        parse_action(missing_input_with_thought)
+
+    missing_input_with_action = "Action: search\nAction: calc\nAction Input: 1+1"
+    with pytest.raises(ActionParsingError):
+        parse_action(missing_input_with_action)
+
+
+def test_parse_thought_empty_before_action_and_multiline_thought() -> None:
+    assert parse_thought('Thought:\nAction: search("Python")') == ""
+    empty_thought = parse_step('Thought:\nAction: search("Python")')
+    assert empty_thought.thought == ""
+    assert empty_thought.action == "search"
+    assert empty_thought.action_input == "Python"
+
+    multiline_thought = parse_step('Thought:\nFirst reason.\nAction: search("Python")')
+    assert multiline_thought.thought == "First reason."
+
+
+def test_parse_action_common_shapes_finish_markdown_and_call_spacing() -> None:
+    assert parse_action("Action: Finish\nFinal Answer: 42") == {
+        "action": "Finish",
+        "action_input": "42",
+    }
+    assert parse_action('Action: **search("foo")**') == {
+        "action": "search",
+        "action_input": "foo",
+    }
+    assert parse_action('Action: search ("foo")') == {
+        "action": "search",
+        "action_input": "foo",
+    }
+
+
+def test_controller_truncates_history_at_stop_while_keeping_raw_response(
+    tmp_path: Path,
+) -> None:
+    registry = ToolRegistry()
+    registry.register("search", lambda q: f"REAL:{q}", description="search", arg_name="query")
+
+    hallucinated_tool_resp = (
+        "Thought: Look up.\nAction: search\nAction Input: Python\n"
+        "Observation: FAKE TOOL RESULT\nFinal Answer: FAKE TOOL ANSWER"
+    )
+    hallucinated_bad_resp = (
+        "Not valid ReAct format\n"
+        "Observation: FAKE PARSE OBS\nFinal Answer: FAKE PARSE ANSWER"
+    )
+    seen_prompts: list[str] = []
+    responses = iter([hallucinated_bad_resp, hallucinated_tool_resp, "Final Answer: Done"])
+
+    def fake_llm(prompt: str) -> str:
+        seen_prompts.append(prompt)
+        return next(responses)
+
+    result = react(
+        question="Test history?",
+        llm_fn=fake_llm,
+        registry=registry,
+        trace_dir=tmp_path,
+        save_trace=False,
+    )
+
+    assert result.status == "success"
+    assert "FAKE PARSE OBS" not in seen_prompts[1]
+    assert "FAKE PARSE ANSWER" not in seen_prompts[1]
+    assert "FAKE TOOL RESULT" not in seen_prompts[2]
+    assert "FAKE TOOL ANSWER" not in seen_prompts[2]
+    assert "Observation: REAL:Python" in seen_prompts[2]
+    assert result.trace["steps"][0]["raw_response"] == hallucinated_bad_resp
+    assert result.trace["steps"][1]["raw_response"] == hallucinated_tool_resp
+
+
+def test_controller_surfaces_structured_tool_failure_in_trace_and_event(
+    tmp_path: Path,
+) -> None:
+    from src.tools.calc import calc
+    from src.tools.read import read
+
+    registry = ToolRegistry()
+    registry.register("calc", calc, description="calc", arg_name="expression")
+    registry.register("read", read, description="read", arg_name="url")
+
+    events: list[dict[str, object]] = []
+    responses = iter(
+        [
+            "Thought: Divide.\nAction: calc\nAction Input: 1/0",
+            "Thought: Read.\nAction: read\nAction Input: http://127.0.0.1/",
+            "Thought: Done.\nFinal Answer: Handled",
+        ]
+    )
+
+    result = react(
+        question="Test tool failures",
+        llm_fn=lambda _: next(responses),
+        registry=registry,
+        trace_dir=tmp_path,
+        save_trace=False,
+        on_event=events.append,
+    )
+
+    assert result.status == "success"
+    assert result.trace["steps"][0]["error"] == "Division by zero."
+    assert "private, loopback" in result.trace["steps"][1]["error"]
+    obs_events = [ev for ev in events if ev.get("event") == "observation"]
+    assert obs_events[0]["error"] == "Division by zero."
+    assert obs_events[1]["error"] == result.trace["steps"][1]["error"]
+
+
+def test_create_default_registry_logs_missing_dep_and_reraises_internal_import_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import importlib
+    import logging
+
+    real_import = importlib.import_module
+
+    def fake_missing_third_party(name: str):
+        if name == "src.tools.search":
+            raise ModuleNotFoundError("No module named 'ddgs'", name="ddgs")
+        return real_import(name)
+
+    monkeypatch.setattr(importlib, "import_module", fake_missing_third_party)
+    with caplog.at_level(logging.WARNING, logger="src.tools.registry"):
+        registry = create_default_registry()
+    assert not registry.has("search")
+    assert registry.has("calc")
+    assert any("missing third-party dependency 'ddgs'" in r.getMessage() for r in caplog.records)
+
+    def fake_broken_internal(name: str):
+        if name == "src.tools.calc":
+            raise ModuleNotFoundError("No module named 'src.broken'", name="src.broken")
+        return real_import(name)
+
+    monkeypatch.setattr(importlib, "import_module", fake_broken_internal)
+    with pytest.raises(ModuleNotFoundError, match="src.broken"):
+        create_default_registry()
+
+    def fake_broken_internal_symbol(name: str):
+        if name == "src.tools.calc":
+            raise ImportError("cannot import name 'missing' from 'src.config'", name="src.config")
+        return real_import(name)
+
+    monkeypatch.setattr(importlib, "import_module", fake_broken_internal_symbol)
+    with pytest.raises(ImportError, match="src.config"):
+        create_default_registry()
+
+
+def test_trace_logger_freezes_duration_on_finish(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import src.trace_logger as tl_module
+
+    times = iter([100.0, 101.25, 999.0])
+    monkeypatch.setattr(tl_module.time, "monotonic", lambda: next(times))
+
+    logger = TraceLogger(question="Freeze?", trace_dir=tmp_path)
+    finished = logger.finish(status="success", final_answer="yes")
+    saved_path = logger.save()
+    saved_payload = json.loads(saved_path.read_text(encoding="utf-8"))
+
+    assert finished["duration_seconds"] == 1.25
+    assert saved_payload["duration_seconds"] == 1.25
+
+
+def test_controller_rejects_bool_max_steps_and_react_forwards_temperature(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        ReActController(llm_fn=lambda _: "Final Answer: x", max_steps=True)  # type: ignore[arg-type]
+
+    captured: dict[str, object] = {}
+
+    def fake_chat(*, model: str, messages: list[dict[str, str]], options: dict[str, object]):
+        captured["options"] = options
+        return {"message": {"content": "Final Answer: ok"}}
+
+    monkeypatch.setitem(sys.modules, "ollama", SimpleNamespace(chat=fake_chat))
+    result = react(
+        question="Temp?",
+        trace_dir=tmp_path,
+        save_trace=False,
+        temperature=0.2,
+    )
+
+    assert result.status == "success"
+    assert captured["options"]["temperature"] == 0.2

@@ -410,6 +410,47 @@ class TestResponseValidation:
         assert result["success"] is True
         assert result["content"] == "Café"
 
+    def test_utf8_html_without_charset_overrides_iso8859_1_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _mock_public_dns(monkeypatch)
+        resp = _make_response(
+            headers={"Content-Type": "text/html"},
+            encoding="ISO-8859-1",
+            body="<html><body><p>مرحبا Café</p></body></html>".encode("utf-8"),
+        )
+        _mock_session(monkeypatch, responses=resp)
+
+        result = read("https://example.com/utf8-no-charset")
+
+        assert result["success"] is True
+        assert result["content"] == "مرحبا Café"
+
+    def test_explicit_iso8859_1_charset_is_respected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _mock_public_dns(monkeypatch)
+        resp_latin1 = _make_response(
+            headers={"Content-Type": "text/html; charset=iso-8859-1"},
+            encoding="ISO-8859-1",
+            body="<html><body><p>Café</p></body></html>".encode("iso-8859-1"),
+        )
+        # Bytes b"\xc3\xa9" are valid UTF-8 ("é"), so this proves explicit charset wins over UTF-8.
+        resp_ambiguous = _make_response(
+            headers={"Content-Type": "text/html; charset=iso-8859-1"},
+            encoding="ISO-8859-1",
+            body="<html><body><p>Ã©</p></body></html>".encode("iso-8859-1"),
+        )
+        _mock_session(monkeypatch, responses=[resp_latin1, resp_ambiguous])
+
+        result_latin1 = read("https://example.com/explicit-latin1")
+        result_ambiguous = read("https://example.com/explicit-latin1-ambiguous")
+
+        assert result_latin1["success"] is True
+        assert result_latin1["content"] == "Café"
+        assert result_ambiguous["success"] is True
+        assert result_ambiguous["content"] == "Ã©"
+
     def test_response_exceeding_max_bytes_rejected(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
