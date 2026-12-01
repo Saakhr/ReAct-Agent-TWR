@@ -54,9 +54,9 @@ class ToolRegistry:
         arg_name: str = "input",
     ) -> None:
         """Register (or replace) a tool by name."""
-        clean_name = name.strip()
-        if not clean_name:
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("Tool name must not be empty.")
+        clean_name = name.strip()
         if not callable(fn):
             raise TypeError(f"Tool '{clean_name}' must be callable.")
         self._tools[clean_name] = ToolSpec(
@@ -90,7 +90,12 @@ class ToolRegistry:
             raw_result = spec.fn(action_input)
         except Exception as exc:
             raise ToolExecutionError(f"Tool '{name}' failed: {exc}") from exc
-        return _format_observation(raw_result)
+        try:
+            return _format_observation(raw_result)
+        except (TypeError, ValueError) as exc:
+            raise ToolExecutionError(
+                f"Tool '{name}' returned a non-serializable result: {exc}"
+            ) from exc
 
     def list_tools(self) -> list[ToolSpec]:
         """Return all registered tool specifications."""
@@ -129,14 +134,14 @@ def create_default_registry() -> ToolRegistry:
         registry.register(
             name="read",
             fn=read,
-            description="returns the page text (truncated)",
+            description="reads a public web page URL and returns extracted text (truncated)",
             arg_name="url",
         )
     except ImportError:
         pass
 
     try:
-        from src.tools.calc import calc  # type: ignore[attr-defined]
+        from src.tools.calc import calc
 
         registry.register(
             name="calc",
