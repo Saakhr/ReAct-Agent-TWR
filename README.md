@@ -159,6 +159,7 @@ python -m pytest -v
 ## Detailed Documentation
 
 - [REACT_CONTROLLER.md](REACT_CONTROLLER.md) — Controller loop, parser, prompts, and JSON trace logger
+- [ISSUES_AND_FIXES.md](ISSUES_AND_FIXES.md) — Issues encountered across Ollama (`llama3`), OpenRouter, tools, and parser/controller fixes
 - [TOOL_REGISTRY.md](TOOL_REGISTRY.md) — Tool registration, `ToolSpec`, dispatch, serialization, and error handling
 - [SEARCH_TOOL.md](SEARCH_TOOL.md) — DuckDuckGo web search tool
 - [READ_TOOL.md](READ_TOOL.md) — Web page reader, HTML extraction, and SSRF protection

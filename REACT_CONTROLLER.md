@@ -30,7 +30,7 @@ When you call `react(question)` (or `ReActController().run(question)`), the agen
 | `src/trace_logger.py` | Added | Records step-by-step ReAct execution traces and saves them as UTF-8 JSON files. |
 | `src/agent.py` | Updated | Implements `ReActController`, `AgentResult`, and `react(...)` with a `max_steps=8` guard. |
 | `src/config.py` | Updated | Adds agent controller configuration constants (`AGENT_MAX_STEPS`, `AGENT_DEFAULT_MODEL`, etc.). |
-| `tests/test_agent.py` | Added | Unit tests for the parser, registry, trace logger, and ReAct controller (14 tests). |
+| `tests/test_agent.py` | Added | Unit tests for the parser, registry, trace logger, and ReAct controller. |
 | `REACT_CONTROLLER.md` | Added | Documentation of all implemented components and test results. |
 
 ---
@@ -72,19 +72,23 @@ When you call `react(question)` (or `ReActController().run(question)`), the agen
   - `save(path=None)` writes formatted UTF-8 JSON (`ensure_ascii=False`, so Arabic text is preserved) into `traces/trace_<timestamp>_<run_id>.json` by default.
 
 ### E. Configuration — `src/config.py`
-Added ReAct controller constants matching the Project 4 specification:
+ReAct controller and provider constants:
 - `AGENT_MAX_STEPS: int = 8`
-- `AGENT_DEFAULT_MODEL: str = "llama3"`
+- `AGENT_DEFAULT_MODEL: str = "llama3:8b"`
 - `AGENT_TEMPERATURE: float = 0.0`
 - `AGENT_PAGE_MAX_CHARS: int = 3000`
 - `AGENT_TRACE_DIR: str = "traces"`
+- `AGENT_STOP_SEQUENCES: tuple[str, ...] = ("Observation:",)`
+- `AGENT_OLLAMA_NUM_CTX: int = 16384`
 
 ### F. ReAct Controller — `src/agent.py`
 - **`AgentResult`**: Frozen dataclass containing `question`, `answer`, `status`, `steps_taken`, `trace`, and `trace_path`.
+- **`detect_ollama_model(preferred=config.AGENT_DEFAULT_MODEL)`**: Inspects `ollama.list()` and selects exact, tagged, prefix-matched, or non-embedding installed Ollama models, falling back to `preferred` when offline.
 - **`ReActController`**:
-  - Enforces `max_steps=8` (validated to be `>= 1`).
-  - Accepts an optional `llm_fn` (for testing or swapping models/providers) and defaults to `_default_ollama_llm` (`ollama.chat` with `temperature=0.0`).
-  - **Graceful error recovery**: If the LLM outputs invalid syntax (`ActionParsingError`), calls an unknown tool (`ToolNotFoundError`), or a tool fails (`ToolExecutionError`), the controller feeds the error back as an `Observation:` so the LLM can recover on the next step.
+  - Enforces `max_steps=8` (validated to be a positive non-bool `int`).
+  - Accepts an optional `llm_fn` (for testing or swapping models/providers) and defaults to `_default_ollama_llm` (`ollama.chat` with `temperature=0.0`, `stop=["Observation:"]`, `num_ctx=16384`, and `system`/`user` splitting at `=== TASK ===`).
+  - **Pre-execution guards**: Blocks literal placeholder inputs (`"query"`, `"url"`, `"expression"`) via `_check_placeholder_input()` and identical repeated `(action, normalized_input)` calls within a run, feeding corrective errors back as `Observation:`.
+  - **Graceful error recovery**: If the LLM outputs invalid syntax (`ActionParsingError`), calls an unknown tool (`ToolNotFoundError`), or a tool fails (`ToolExecutionError` or JSON `{"success": false}`), the controller feeds the error back as an `Observation:` so the LLM can recover on the next step.
   - Stops with `status="max_steps_reached"` and `answer="Max steps reached."` if the step limit is reached.
   - Saves the JSON trace via `TraceLogger` when `save_trace=True`.
 - **`react(question, ...)`**: Convenience function wrapping `ReActController(...).run(question)`.
@@ -107,10 +111,31 @@ print(result.trace_path)   # Path to saved JSON trace
 
 ## 5. Verification
 
-Unit tests in `tests/test_agent.py`:
+Run the full automated suite (or `tests/test_agent.py` alone):
 
 ```bash
-python3 -m pytest tests/test_agent.py -v
+.venv/bin/python -m pytest -v
 ```
 
-- **Result**: `14 passed` (covering `parse_action`, `parse_step`, `ToolRegistry`, `TraceLogger`, multi-step `ReActController` runs with mocked LLM/tools, the `max_steps=8` guard, and error recovery).
+- **Result**: `258 passed` across the repository (`tests/test_agent.py`, `tests/test_main.py`, `tests/test_calc.py`, `tests/test_read.py`, `tests/test_tools.py`), using mocked DNS, HTTP, `ddgs`, `ollama`, and `openai` calls.
+
+---
+
+## 6. Live Ollama (`llama3`) Issues & Fixes
+
+During live end-to-end testing with local Ollama (`llama3:8b-instruct-q3_K_S` and `llama3:latest` / `llama3:8b`), several failure modes surfaced that did not appear in mocked unit tests:
+
+| Issue Observed | Root Cause | Fix Implemented | Files Changed |
+|---|---|---|---|
+| **Installed model not detected** | `AGENT_DEFAULT_MODEL` defaulted to a single un-tagged string and CLI ignored `OLLAMA_MODEL` / `ollama.list()`, failing when only tagged variants (e.g. `llama3:8b-instruct-q3_K_S` or `llama3:latest`) were pulled. | Added `detect_ollama_model()` to query `ollama.list()` (matching exact, `:latest`, `:tag` prefix, or first non-embedding model) and added `OLLAMA_MODEL` support in `resolve_model_name()`. | `src/agent.py`, `src/main.py`, `.env.example` |
+| **Literal placeholder inputs (`Action Input: query` / `url`)** | Quantized 8B models copied parameter names from `- search(query)` / `- read(url)` because the prompt lacked concrete examples and allowed raw placeholders through. | Added few-shot examples + explicit rules in `REACT_SYSTEM_PROMPT`, plus `_check_placeholder_input()` in `ReActController.run()` returning a corrective `Observation:`. | `src/prompts.py`, `src/agent.py` |
+| **Repeated identical tool calls until `max_steps=8`** | Without duplicate tracking, 8B models repeated identical `search` or truncated `read` calls across steps even after retrieving the page. | Added per-run `executed_calls` tracking (`_normalize_tool_input()`) in `ReActController.run()` that blocks exact duplicates and returns an error `Observation:`. | `src/agent.py`, `src/prompts.py` |
+| **Context window truncation on multi-step runs** | Omitting `num_ctx` left Ollama at its smaller default runtime context window, truncating system rules and early `Observation:` steps once 3,000-char `read` outputs accumulated. | Added `AGENT_OLLAMA_NUM_CTX = 16384` and forwarded `num_ctx` in `_default_ollama_llm()` `options` (validated as a positive `int`). | `src/config.py`, `src/agent.py` |
+| **Example bleed, negative-rule priming, & greeting failures (`hello`)** | Combining instructions, examples, and `Question:` in a single `user` message caused `llama3:8b` to either continue the `Lyon vs Nice` example on `Question: hello` or treat `"hello"` as a placeholder and invent `Action: none` / `Action Input: None` (primed by negative examples in the prompt). | Added a `=== TASK ===` separator, replaced negative `"Action: final answer"` / `"Action Input: None"` examples with a direct-reply `Example 1` (`hi` → `Final Answer:`), and updated `_default_ollama_llm()` to split `=== TASK ===` into `role: "system"` and `role: "user"` messages. | `src/prompts.py`, `src/agent.py` |
+| **Trailing commentary breaking `read()` URLs** | `llama3` occasionally appended `\n\nPlease wait for the results...` after `Action Input: https://...`, failing URL validation (`URL contains invalid control characters`). | Truncated unquoted `Action Input:` at the first blank line (`\n\s*\n`) in `parse_action()` while keeping multiline quoted inputs intact. | `src/action_parser.py` |
+| **3-bit quantization (`q3_K_S`) loop degradation** | `llama3:8b-instruct-q3_K_S` (`3.7 GB`) repeatedly failed to transition to `Final Answer:` even when the answer was already in `Observation:` and duplicate-call feedback told it to finish. | Pulled standard `llama3:latest` (`Q4_0`, `4.7 GB`). | Environment / Ollama |
+
+### Live Verification After Fixes (`llama3:8b` / `llama3:latest`)
+- **Greeting / direct reply** (`"hello"`): `status=success`, `steps=1/8`, `elapsed=7.58s` → `"Hello! What would you like me to research or calculate?"`
+- **Factual web search** (`"On what exact date was Python 3.15.0 officially released?"`): `status=success`, `steps=2/8`, `elapsed=16.81s` → `"Python 3.15.0 was officially released on October 9, 2026."`
+- **Remaining caveat**: Live `ddgs` queries can intermittently return `[]`; when that happens on post-2024 facts, `llama3` (2024 cutoff) may pivot queries to older versions unless the search returns results.

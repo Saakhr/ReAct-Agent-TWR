@@ -11,7 +11,7 @@ from typing import Any
 
 from src import config
 from src.action_parser import ActionParsingError, parse_step, truncate_at_stop
-from src.prompts import build_react_prompt
+from src.prompts import build_react_prompt, split_react_messages
 from src.tools.registry import (
     ToolExecutionError,
     ToolNotFoundError,
@@ -33,10 +33,77 @@ class AgentResult:
     trace_path: Path | None = None
 
 
+def _extract_ollama_model_names(list_response: Any) -> list[str]:
+    """Extract installed model names from an ``ollama.list()`` response."""
+    raw_models = (
+        list_response.get("models")
+        if isinstance(list_response, dict)
+        else getattr(list_response, "models", None)
+    )
+    if not raw_models:
+        return []
+    names: list[str] = []
+    for item in raw_models:
+        name = (
+            item.get("model") or item.get("name")
+            if isinstance(item, dict)
+            else getattr(item, "model", None) or getattr(item, "name", None)
+        )
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def detect_ollama_model(preferred: str = config.AGENT_DEFAULT_MODEL) -> str:
+    """Detect the best matching local Ollama model, falling back to ``preferred``."""
+    try:
+        import ollama
+
+        installed = _extract_ollama_model_names(ollama.list())
+    except Exception:
+        return preferred
+
+    if not installed:
+        return preferred
+
+    lower_map = {name.lower(): name for name in installed}
+    pref_lower = preferred.strip().lower()
+    if not pref_lower:
+        return preferred
+    base_family = pref_lower.split(":", 1)[0]
+
+    exact_candidates: list[str] = []
+    for candidate in (pref_lower, f"{base_family}:latest", base_family):
+        if candidate not in exact_candidates:
+            exact_candidates.append(candidate)
+    for exact in exact_candidates:
+        if exact in lower_map:
+            return lower_map[exact]
+
+    if ":" in pref_lower:
+        for name in installed:
+            if name.lower().startswith(f"{pref_lower}-"):
+                return name
+        for name in installed:
+            if name.lower().startswith(pref_lower):
+                return name
+    else:
+        for name in installed:
+            if name.lower().startswith(f"{pref_lower}-"):
+                return name
+
+    for name in installed:
+        if name.lower().startswith(f"{base_family}:"):
+            return name
+
+    return preferred
+
+
 def _default_ollama_llm(
     model: str,
     temperature: float,
     stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
+    num_ctx: int | None = config.AGENT_OLLAMA_NUM_CTX,
 ) -> Callable[[str], str]:
     """Build a synchronous LLM callable backed by ``ollama.chat``."""
 
@@ -51,15 +118,78 @@ def _default_ollama_llm(
         options: dict[str, Any] = {"temperature": temperature}
         if stop:
             options["stop"] = list(stop)
+        if num_ctx is not None:
+            options["num_ctx"] = num_ctx
 
         response = ollama.chat(
             model=model,
-            messages=[{"role": "user", "content": prompt}],
+            messages=split_react_messages(prompt),
             options=options,
         )
         return response["message"]["content"]
 
     return _call
+
+
+_TRANSIENT_ERROR_PHRASES: tuple[str, ...] = (
+    "timed out",
+    "timeout",
+    "rate-limited",
+    "rate limit",
+    "temporarily unavailable",
+    "unable to connect",
+    "unable to resolve",
+    "network error",
+)
+
+
+def _is_transient_error(error_msg: str | None) -> bool:
+    """Return True if ``error_msg`` indicates a transient network or rate-limit failure."""
+    if not isinstance(error_msg, str) or not error_msg.strip():
+        return False
+    lowered = error_msg.lower()
+    return any(phrase in lowered for phrase in _TRANSIENT_ERROR_PHRASES)
+
+
+_PLACEHOLDER_INPUTS: dict[str, set[str]] = {
+    "search": {"query", "<query>", "search query", "<search query>", "search_query"},
+    "read": {"url", "<url>", "http://url", "https://url", "<https://url>"},
+    "calc": {"expression", "<expression>", "math expression", "<math expression>"},
+}
+
+
+def _normalize_tool_input(action: str, action_input: str) -> str:
+    """Normalize tool input for duplicate-call detection."""
+    stripped = action_input.strip()
+    if action.strip().lower() == "read":
+        return stripped
+    return " ".join(stripped.split())
+
+
+def _check_placeholder_input(action: str, action_input: str) -> str | None:
+    """Return a corrective error message if ``action_input`` is a template placeholder."""
+    lower_action = action.strip().lower()
+    placeholders = _PLACEHOLDER_INPUTS.get(lower_action)
+    if not placeholders:
+        return None
+    normalized = " ".join(action_input.strip().lower().split())
+    if normalized not in placeholders:
+        return None
+
+    if lower_action == "search":
+        return (
+            f"Placeholder input {action_input.strip()!r} is not allowed for 'search'. "
+            "Provide concrete search keywords for the question."
+        )
+    if lower_action == "read":
+        return (
+            f"Placeholder input {action_input.strip()!r} is not allowed for 'read'. "
+            "Provide an exact http:// or https:// URL returned by a previous search result."
+        )
+    return (
+        f"Placeholder input {action_input.strip()!r} is not allowed for 'calc'. "
+        "Provide a valid arithmetic expression with numbers."
+    )
 
 
 class ReActController:
@@ -69,23 +199,37 @@ class ReActController:
         self,
         llm_fn: Callable[[str], str] | None = None,
         registry: ToolRegistry | None = None,
-        model: str = config.AGENT_DEFAULT_MODEL,
+        model: str | None = None,
         max_steps: int = config.AGENT_MAX_STEPS,
         temperature: float = config.AGENT_TEMPERATURE,
         trace_dir: str | Path | None = config.AGENT_TRACE_DIR,
         save_trace: bool = True,
         stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        num_ctx: int | None = config.AGENT_OLLAMA_NUM_CTX,
     ) -> None:
         if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
             raise ValueError(f"max_steps must be a positive integer, got {max_steps!r}.")
+        if num_ctx is not None and (
+            isinstance(num_ctx, bool) or not isinstance(num_ctx, int) or num_ctx < 1
+        ):
+            raise ValueError(f"num_ctx must be a positive integer or None, got {num_ctx!r}.")
 
-        self.model = model
+        resolved_model = (
+            detect_ollama_model(config.AGENT_DEFAULT_MODEL)
+            if llm_fn is None and model is None
+            else (model or config.AGENT_DEFAULT_MODEL)
+        )
+        self.model = resolved_model
         self.max_steps = max_steps
         self.temperature = temperature
+        self.num_ctx = num_ctx
         self.stop = tuple(stop) if stop is not None else None
         self.llm_fn = llm_fn or _default_ollama_llm(
-            model=model, temperature=temperature, stop=self.stop
+            model=resolved_model,
+            temperature=temperature,
+            stop=self.stop,
+            num_ctx=num_ctx,
         )
         self.registry = registry if registry is not None else create_default_registry()
         self.trace_dir = trace_dir
@@ -97,9 +241,10 @@ class ReActController:
             self.on_event(event)
 
     def _append_history(
-        self, history: str, raw_response: str, observation: str
+        self, history: str, raw_response: Any, observation: str
     ) -> str:
-        truncated = truncate_at_stop(raw_response, stop=self.stop).rstrip()
+        safe_raw = raw_response if isinstance(raw_response, str) else ""
+        truncated = truncate_at_stop(safe_raw, stop=self.stop).rstrip()
         if truncated:
             return f"{history}{truncated}\nObservation: {observation}\n"
         return f"{history}Observation: {observation}\n"
@@ -136,6 +281,7 @@ class ReActController:
         )
         history = ""
         tool_descriptions = self.registry.format_descriptions()
+        call_attempts: dict[tuple[str, str], tuple[int, bool]] = {}
 
         for step_num in range(1, self.max_steps + 1):
             step_start = time.monotonic()
@@ -189,14 +335,18 @@ class ReActController:
                         "observation": obs,
                     }
                 )
-                history = self._append_history(history, raw_response, obs)
+                safe_raw = raw_response if isinstance(raw_response, str) else ""
+                logged_raw = (
+                    raw_response if isinstance(raw_response, str) else repr(raw_response)
+                )
+                history = self._append_history(history, safe_raw, obs)
                 logger.log_step(
                     step=step_num,
                     thought="",
                     action=None,
                     action_input=None,
                     observation=obs,
-                    raw_response=raw_response,
+                    raw_response=logged_raw,
                     error=str(exc),
                     duration_seconds=time.monotonic() - step_start,
                 )
@@ -244,20 +394,47 @@ class ReActController:
             )
 
             error_msg: str | None = None
-            try:
-                observation = self.registry.execute(parsed.action, parsed.action_input)
-            except (ToolNotFoundError, ToolExecutionError) as exc:
-                error_msg = str(exc)
-                observation = f"Error: {exc}"
+            placeholder_err = _check_placeholder_input(parsed.action, parsed.action_input)
+            if placeholder_err is not None:
+                error_msg = placeholder_err
+                observation = f"Error: {placeholder_err}"
             else:
-                try:
-                    payload = json.loads(observation)
-                except (TypeError, ValueError):
-                    payload = None
-                if isinstance(payload, dict) and payload.get("success") is False:
-                    error_msg = str(
-                        payload.get("error")
-                        or f"Tool '{parsed.action}' returned failure."
+                call_key = (
+                    parsed.action.lower(),
+                    _normalize_tool_input(parsed.action, parsed.action_input),
+                )
+                prev_attempts, prev_transient = call_attempts.get(call_key, (0, False))
+                max_allowed = 2 if prev_transient else 1
+                if prev_attempts >= max_allowed:
+                    error_msg = (
+                        f"Duplicate tool call: '{parsed.action}' with input "
+                        f"{parsed.action_input.strip()!r} was already executed."
+                    )
+                    observation = (
+                        f"Error: {error_msg} Try a different or more specific query, "
+                        "read a different URL, or give your Final Answer."
+                    )
+                else:
+                    try:
+                        observation = self.registry.execute(
+                            parsed.action, parsed.action_input
+                        )
+                    except (ToolNotFoundError, ToolExecutionError) as exc:
+                        error_msg = str(exc)
+                        observation = f"Error: {exc}"
+                    else:
+                        try:
+                            payload = json.loads(observation)
+                        except (TypeError, ValueError):
+                            payload = None
+                        if isinstance(payload, dict) and payload.get("success") is False:
+                            error_msg = str(
+                                payload.get("error")
+                                or f"Tool '{parsed.action}' returned failure."
+                            )
+                    call_attempts[call_key] = (
+                        prev_attempts + 1,
+                        _is_transient_error(error_msg),
                     )
 
             self._emit(
@@ -300,13 +477,14 @@ def react(
     question: str,
     llm_fn: Callable[[str], str] | None = None,
     registry: ToolRegistry | None = None,
-    model: str = config.AGENT_DEFAULT_MODEL,
+    model: str | None = None,
     max_steps: int = config.AGENT_MAX_STEPS,
     trace_dir: str | Path | None = config.AGENT_TRACE_DIR,
     save_trace: bool = True,
     stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     temperature: float = config.AGENT_TEMPERATURE,
+    num_ctx: int | None = config.AGENT_OLLAMA_NUM_CTX,
 ) -> AgentResult:
     """Run the ReAct controller on a single question."""
     controller = ReActController(
@@ -319,5 +497,6 @@ def react(
         save_trace=save_trace,
         stop=stop,
         on_event=on_event,
+        num_ctx=num_ctx,
     )
     return controller.run(question)

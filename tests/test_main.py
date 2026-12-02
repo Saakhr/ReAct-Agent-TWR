@@ -18,8 +18,10 @@ from src.main import (
     build_openrouter_llm,
     main,
     resolve_model_name,
+    resolve_provider,
     run_question,
 )
+from src.prompts import build_react_prompt
 from src.tools.registry import ToolRegistry
 
 
@@ -155,10 +157,19 @@ def test_main_interactive_repl_runs_question_and_exits() -> None:
 
 
 def test_resolve_model_name_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import main as main_module
+
     monkeypatch.delenv("REACT_MODEL", raising=False)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
     monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
-    assert resolve_model_name("ollama", None) == "llama3"
+    monkeypatch.setattr(main_module, "detect_ollama_model", lambda preferred="llama3": "llama3:8b-instruct-q3_K_S")
+
+    assert resolve_model_name("ollama", None) == "llama3:8b-instruct-q3_K_S"
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:7b")
+    assert resolve_model_name("ollama", None) == "qwen2.5:7b"
+
     assert resolve_model_name("openrouter", None) == "nvidia/nemotron-3.5-super-vl:free"
+    monkeypatch.setenv("REACT_MODEL", "llama3:8b-instruct-q3_K_S")
     monkeypatch.setenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct")
     assert resolve_model_name("openrouter", None) == "meta-llama/llama-3.3-70b-instruct"
     assert resolve_model_name("openrouter", "custom-model") == "custom-model"
@@ -202,7 +213,7 @@ def test_build_openrouter_llm_uses_openrouter_defaults_and_headers(
     assert captured["client"] == {
         "api_key": "sk-or-test",
         "base_url": "https://openrouter.ai/api/v1",
-        "timeout": 60.0,
+        "timeout": 120.0,
         "default_headers": {
             "HTTP-Referer": "https://github.com/Saakhr/ReAct-Agent-TWR",
             "X-Title": "ReAct-Agent-TWR",
@@ -376,7 +387,7 @@ def test_build_openrouter_llm_reuses_client_passes_timeout_and_rejects_empty_cho
     assert result.status == "success"
     assert result.answer == "4"
     assert len(client_inits) == 1
-    assert client_inits[0]["timeout"] == 60.0
+    assert client_inits[0]["timeout"] == 120.0
 
     llm = build_openrouter_llm(
         model="nvidia/nemotron-3.5-super-vl:free",
@@ -438,18 +449,81 @@ def test_mixed_case_and_invalid_react_provider_handling(
     monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
 
     args = build_arg_parser().parse_args(["--no-trace", "hi"])
-    assert args.provider == "openrouter"
-    assert resolve_model_name(args.provider, None) == "nvidia/nemotron-3.5-super-vl:free"
+    assert args.provider is None
+    provider = resolve_provider(args.provider)
+    assert provider == "openrouter"
+    assert resolve_model_name(provider, None) == "nvidia/nemotron-3.5-super-vl:free"
     assert resolve_model_name(" OpenRouter ", None) == "nvidia/nemotron-3.5-super-vl:free"
 
-    monkeypatch.setenv("REACT_PROVIDER", "bad-provider")
-    with pytest.raises(ValueError, match="Unsupported REACT_PROVIDER"):
-        build_arg_parser()
+    monkeypatch.setenv("REACT_PROVIDER", "")
+    assert resolve_provider(build_arg_parser().parse_args([]).provider) == "ollama"
+    monkeypatch.setenv("REACT_PROVIDER", "   ")
+    assert resolve_provider(None) == "ollama"
 
-    out = io.StringIO()
-    code = main(["--no-trace", "hi"], stdout=out)
-    assert code == 1
-    assert "Unsupported REACT_PROVIDER" in out.getvalue()
+    monkeypatch.setenv("REACT_PROVIDER", "invalid")
+    # build_arg_parser() must not fail before --provider is parsed.
+    parsed_default = build_arg_parser().parse_args(["--no-trace", "hi"])
+    assert parsed_default.provider is None
+    with pytest.raises(ValueError, match="Unsupported REACT_PROVIDER"):
+        resolve_provider(parsed_default.provider)
+
+    out_err = io.StringIO()
+    code_err = main(["--no-trace", "hi"], stdout=out_err)
+    assert code_err == 1
+    assert "Unsupported REACT_PROVIDER" in out_err.getvalue()
+
+    out_override = io.StringIO()
+    code_override = main(
+        ["--provider", "ollama", "--no-trace", "--no-color", "hi"],
+        llm_fn=lambda _: "Final Answer: ok",
+        registry=ToolRegistry(),
+        stdout=out_override,
+    )
+    assert code_override == 0
+    assert "Final Answer: ok" in out_override.getvalue()
+
+
+def test_build_openrouter_llm_splits_system_and_user_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import main as main_module
+    from src.prompts import split_react_messages
+
+    sent_messages: list[list[dict[str, str]]] = []
+    split_calls: list[str] = []
+
+    def tracked_split(prompt: str) -> list[dict[str, str]]:
+        split_calls.append(prompt)
+        return split_react_messages(prompt)
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            sent_messages.append(kwargs["messages"])
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Final Answer: ok"))]
+            )
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs) -> None:
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.setattr(main_module, "split_react_messages", tracked_split)
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+    llm = build_openrouter_llm(
+        model="nvidia/nemotron-3.5-super-vl:free",
+        temperature=0.0,
+        api_key="sk-or-split",
+    )
+
+    task_prompt = build_react_prompt("Who built Python?")
+    assert llm(task_prompt) == "Final Answer: ok"
+    assert [msg["role"] for msg in sent_messages[0]] == ["system", "user"]
+    assert "=== TASK ===" not in sent_messages[0][0]["content"]
+    assert sent_messages[0][1]["content"].startswith("Question: Who built Python?")
+
+    assert llm("Plain prompt without marker") == "Final Answer: ok"
+    assert sent_messages[1] == [{"role": "user", "content": "Plain prompt without marker"}]
+    assert len(split_calls) == 2
 
 
 def test_repl_recovers_from_keyboard_interrupt_and_continues() -> None:

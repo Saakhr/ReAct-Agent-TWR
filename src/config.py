@@ -20,9 +20,10 @@ AGENT_TEMPERATURE: float = 0.0       # Deterministic sampling temperature
 AGENT_PAGE_MAX_CHARS: int = 3000     # Default page character budget
 AGENT_TRACE_DIR: str = "traces"      # Output directory for JSON execution traces
 AGENT_STOP_SEQUENCES: tuple[str, ...] = ("Observation:",)  # Stop sequences for LLM calls
+AGENT_OLLAMA_NUM_CTX: int = 8192     # Default context window passed to Ollama
 OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"  # Default OpenRouter API base URL
 OPENROUTER_DEFAULT_MODEL: str = "nvidia/nemotron-3.5-super-vl:free"  # Default OpenRouter model slug
-OPENROUTER_TIMEOUT: float = 60.0     # Default OpenRouter request timeout (seconds)
+OPENROUTER_TIMEOUT: float = 120.0    # Default OpenRouter request timeout (seconds)
 
 # Read Tool configuration (validated by src/tools/read.py)
 READ_TIMEOUT: float = 10.0                 # Connect and read timeout (seconds)

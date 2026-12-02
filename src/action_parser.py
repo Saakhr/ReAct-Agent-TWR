@@ -114,6 +114,8 @@ def truncate_at_stop(
     stop: Sequence[str] | None = DEFAULT_STOP_SEQUENCES,
 ) -> str:
     """Truncate ``response`` before the earliest stop sequence (e.g. ``Observation:``)."""
+    if not isinstance(response, str):
+        return ""
     if not stop:
         return response
 
@@ -291,10 +293,13 @@ def parse_action(
         re.MULTILINE | re.IGNORECASE | re.DOTALL,
     )
     if action_input_match is not None:
-        raw_input = action_input_match.group(1)
+        raw_input = action_input_match.group(1).lstrip(" \t\r\n")
         trailing_label = _find_label_boundary(raw_input, _INTERVENING_HEADER_PATTERN)
         if trailing_label is not None:
             raw_input = raw_input[:trailing_label]
+        blank_line = _find_label_boundary(raw_input, r"[ \t]*(?:\r?\n|$)")
+        if blank_line is not None and raw_input[:blank_line].strip():
+            raw_input = raw_input[:blank_line]
         if raw_input.strip():
             return {
                 "action": _normalize_action_name(raw_action),

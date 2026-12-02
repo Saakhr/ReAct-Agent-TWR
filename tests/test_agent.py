@@ -9,9 +9,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.action_parser import ActionParsingError, parse_action, parse_step, parse_thought
-from src.agent import ReActController, react
-from src.prompts import REACT_SYSTEM_PROMPT, build_react_prompt
+from src import config
+from src.action_parser import (
+    ActionParsingError,
+    parse_action,
+    parse_step,
+    parse_thought,
+    truncate_at_stop,
+)
+from src.agent import ReActController, _default_ollama_llm, detect_ollama_model, react
+from src.prompts import REACT_SYSTEM_PROMPT, build_react_prompt, split_react_messages
 from src.tools.registry import (
     ToolExecutionError,
     ToolNotFoundError,
@@ -387,7 +394,68 @@ def test_default_ollama_llm_passes_stop_observation(
     assert captured["options"] == {
         "temperature": 0.0,
         "stop": ["Observation:"],
+        "num_ctx": 8192,
     }
+
+
+def test_default_ollama_llm_forwards_and_validates_num_ctx(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="num_ctx"):
+        ReActController(llm_fn=lambda _: "Final Answer: ok", num_ctx=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="num_ctx"):
+        ReActController(llm_fn=lambda _: "Final Answer: ok", num_ctx=0)
+
+    captured: dict[str, object] = {}
+
+    def fake_chat(*, model: str, messages: list[dict[str, str]], options: dict[str, object]):
+        captured["options"] = options
+        return {"message": {"content": "Final Answer: ok"}}
+
+    monkeypatch.setitem(sys.modules, "ollama", SimpleNamespace(chat=fake_chat))
+
+    result = react(
+        question="Custom ctx?",
+        trace_dir=tmp_path,
+        save_trace=False,
+        num_ctx=8192,
+    )
+
+    assert result.status == "success"
+    assert captured["options"]["num_ctx"] == 8192
+
+
+def test_default_ollama_llm_splits_system_and_user_task_messages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src import agent as agent_module
+
+    captured_messages: list[list[dict[str, str]]] = []
+    split_calls: list[str] = []
+    real_split = split_react_messages
+
+    def tracked_split(prompt: str) -> list[dict[str, str]]:
+        split_calls.append(prompt)
+        return real_split(prompt)
+
+    def fake_chat(*, model: str, messages: list[dict[str, str]], options: dict[str, object]):
+        captured_messages.append(messages)
+        return {"message": {"content": "Final Answer: ok"}}
+
+    monkeypatch.setattr(agent_module, "split_react_messages", tracked_split)
+    monkeypatch.setitem(sys.modules, "ollama", SimpleNamespace(chat=fake_chat))
+
+    result = react(question="Hello?", trace_dir=tmp_path, save_trace=False)
+    assert result.status == "success"
+    assert len(captured_messages) == 1
+    assert [msg["role"] for msg in captured_messages[0]] == ["system", "user"]
+    assert "=== TASK ===" not in captured_messages[0][0]["content"]
+    assert captured_messages[0][1]["content"].startswith("Question: Hello?")
+
+    ollama_llm = _default_ollama_llm(model="llama3:8b", temperature=0.0)
+    assert ollama_llm("Plain prompt") == "Final Answer: ok"
+    assert captured_messages[1] == [{"role": "user", "content": "Plain prompt"}]
+    assert len(split_calls) == 2
 
 
 def test_parse_action_multi_step_function_call_and_intervening_headers() -> None:
@@ -590,3 +658,337 @@ def test_controller_rejects_bool_max_steps_and_react_forwards_temperature(
 
     assert result.status == "success"
     assert captured["options"]["temperature"] == 0.2
+
+
+def test_detect_ollama_model_matches_tagged_and_fallback_models(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    seen_models: list[str] = []
+
+    def fake_list_tagged():
+        return SimpleNamespace(models=[SimpleNamespace(model="llama3:8b-instruct-q3_K_S", name=None)])
+
+    def fake_chat(*, model: str, messages: list[dict[str, str]], options: dict[str, object]):
+        seen_models.append(model)
+        return {"message": {"content": "Final Answer: ok"}}
+
+    monkeypatch.setitem(
+        sys.modules,
+        "ollama",
+        SimpleNamespace(list=fake_list_tagged, chat=fake_chat),
+    )
+
+    assert detect_ollama_model("llama3") == "llama3:8b-instruct-q3_K_S"
+    result = react(question="Hi?", trace_dir=tmp_path, save_trace=False)
+    assert result.status == "success"
+    assert seen_models == ["llama3:8b-instruct-q3_K_S"]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "ollama",
+        SimpleNamespace(
+            list=lambda: {
+                "models": [
+                    {"model": "nomic-embed-text:latest"},
+                    {"model": "mistral:latest"},
+                ]
+            }
+        ),
+    )
+    assert detect_ollama_model("llama3") == "llama3"
+    assert detect_ollama_model("llama3:8b") == "llama3:8b"
+
+    monkeypatch.setitem(
+        sys.modules,
+        "ollama",
+        SimpleNamespace(
+            list=lambda: {
+                "models": [
+                    {"model": "mistral:latest"},
+                    {"model": "llama3:latest"},
+                ]
+            }
+        ),
+    )
+    assert detect_ollama_model("llama3:8b") == "llama3:latest"
+
+    monkeypatch.setitem(
+        sys.modules,
+        "ollama",
+        SimpleNamespace(list=lambda: (_ for _ in ()).throw(ConnectionError("down"))),
+    )
+    assert detect_ollama_model("llama3") == "llama3"
+
+
+def test_controller_blocks_placeholder_inputs_and_recovers(
+    tmp_path: Path,
+) -> None:
+    seen_calls: list[tuple[str, str]] = []
+    registry = ToolRegistry()
+    registry.register("search", lambda q: seen_calls.append(("search", q)) or f"res:{q}")
+    registry.register("read", lambda u: seen_calls.append(("read", u)) or f"page:{u}")
+    registry.register("calc", lambda e: seen_calls.append(("calc", e)) or "4")
+
+    responses = iter(
+        [
+            "Thought: Try search.\nAction: search\nAction Input: query",
+            "Thought: Try read.\nAction: read\nAction Input: url",
+            "Thought: Try calc.\nAction: calc\nAction Input: expression",
+            "Thought: Use real input.\nAction: calc\nAction Input: 2 + 2",
+            "Thought: Done.\nFinal Answer: 4",
+        ]
+    )
+    events: list[dict[str, object]] = []
+
+    result = react(
+        question="What is 2+2?",
+        llm_fn=lambda _: next(responses),
+        registry=registry,
+        trace_dir=tmp_path,
+        save_trace=False,
+        on_event=events.append,
+    )
+
+    assert result.status == "success"
+    assert result.answer == "4"
+    assert seen_calls == [("calc", "2 + 2")]
+    for idx in range(3):
+        assert result.trace["steps"][idx]["error"] is not None
+        assert "Placeholder input" in result.trace["steps"][idx]["error"]
+    obs_events = [ev for ev in events if ev.get("event") == "observation"]
+    assert all(obs_events[idx]["error"] is not None for idx in range(3))
+
+
+def test_controller_blocks_duplicate_tool_calls_and_recovers(
+    tmp_path: Path,
+) -> None:
+    read_calls: list[str] = []
+    registry = ToolRegistry()
+    registry.register("read", lambda u: read_calls.append(u) or "Page text")
+
+    responses = iter(
+        [
+            "Thought: Read page.\nAction: read\nAction Input: https://example.com",
+            "Thought: Read again.\nAction: read\nAction Input:  https://example.com ",
+            "Thought: Answer now.\nFinal Answer: Page text",
+        ]
+    )
+    events: list[dict[str, object]] = []
+
+    result = react(
+        question="Read once?",
+        llm_fn=lambda _: next(responses),
+        registry=registry,
+        trace_dir=tmp_path,
+        save_trace=False,
+        on_event=events.append,
+    )
+
+    assert result.status == "success"
+    assert result.answer == "Page text"
+    assert read_calls == ["https://example.com"]
+    assert "Duplicate tool call" in result.trace["steps"][1]["error"]
+    obs_events = [ev for ev in events if ev.get("event") == "observation"]
+    assert obs_events[0]["error"] is None
+    assert "Duplicate tool call" in str(obs_events[1]["error"])
+
+
+def test_prompt_builder_includes_example_anti_placeholder_and_preserves_custom_args() -> None:
+    prompt = build_react_prompt(
+        question="Sample question?",
+        history="Thought: step 1\nObservation: obs 1\n",
+        tool_descriptions="- custom(arg): does something",
+    )
+    assert "- custom(arg): does something" in prompt
+    assert "Thought: step 1\nObservation: obs 1\n" in prompt
+    assert "Question: Sample question?" in prompt
+    assert "Example 1" in prompt
+    assert "Option B — Finish (no Action line):" in prompt
+    assert "Lyon population Wikipedia" in prompt
+    assert 'NEVER pass the literal words "query", "url", or "expression"' in prompt
+    assert "NEVER repeat the exact same Action and Action Input twice" in prompt
+
+
+def test_parse_action_strips_trailing_blank_line_commentary_from_action_input() -> None:
+    response = (
+        "Thought: Read page.\n"
+        "Action: read\n"
+        "Action Input: https://en.wikipedia.org/wiki/History_of_Python\n\n"
+        "Please wait for the results..."
+    )
+    assert parse_action(response) == {
+        "action": "read",
+        "action_input": "https://en.wikipedia.org/wiki/History_of_Python",
+    }
+    assert parse_action("Action: search\nAction Input:\nPython\n\nTrailing commentary") == {
+        "action": "search",
+        "action_input": "Python",
+    }
+    assert parse_action("Action: search\nAction Input:   \nPython\n\nTrailing commentary") == {
+        "action": "search",
+        "action_input": "Python",
+    }
+
+
+def test_config_ollama_ctx_and_openrouter_timeout_defaults() -> None:
+    assert config.AGENT_OLLAMA_NUM_CTX == 8192
+    assert config.OPENROUTER_TIMEOUT == 120.0
+
+
+def test_controller_preserves_explicit_model_and_autodetects_only_when_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src import agent as agent_module
+
+    detect_calls: list[str] = []
+
+    def fake_detect(preferred: str = config.AGENT_DEFAULT_MODEL) -> str:
+        detect_calls.append(preferred)
+        return "llama3:latest"
+
+    seen_chat_models: list[str] = []
+
+    def fake_chat(*, model: str, messages: list[dict[str, str]], options: dict[str, object]):
+        seen_chat_models.append(model)
+        return {"message": {"content": "Final Answer: ok"}}
+
+    monkeypatch.setattr(agent_module, "detect_ollama_model", fake_detect)
+    monkeypatch.setitem(sys.modules, "ollama", SimpleNamespace(chat=fake_chat))
+
+    explicit_ctrl = ReActController(
+        model="llama3:8b",
+        registry=ToolRegistry(),
+        trace_dir=tmp_path,
+        save_trace=False,
+    )
+    assert explicit_ctrl.model == "llama3:8b"
+    assert detect_calls == []
+    assert explicit_ctrl.run("Hi?").status == "success"
+    assert seen_chat_models == ["llama3:8b"]
+
+    auto_ctrl = ReActController(
+        registry=ToolRegistry(),
+        trace_dir=tmp_path,
+        save_trace=False,
+    )
+    assert auto_ctrl.model == "llama3:latest"
+    assert detect_calls == [config.AGENT_DEFAULT_MODEL]
+
+
+def test_controller_recovers_from_non_string_llm_response(tmp_path: Path) -> None:
+    assert truncate_at_stop(None) == ""  # type: ignore[arg-type]
+
+    responses = iter([None, "Thought: Recovered.\nFinal Answer: ok"])
+    result = react(
+        question="Recover from None?",
+        llm_fn=lambda _: next(responses),  # type: ignore[arg-type, return-value]
+        registry=ToolRegistry(),
+        trace_dir=tmp_path,
+        save_trace=True,
+    )
+
+    assert result.status == "success"
+    assert result.answer == "ok"
+    assert result.steps_taken == 2
+    assert result.trace["steps"][0]["raw_response"] == "None"
+    assert result.trace["steps"][0]["error"] is not None
+    assert result.trace_path is not None and result.trace_path.exists()
+
+
+def test_controller_allows_one_transient_retry_and_blocks_deterministic_repeats(
+    tmp_path: Path,
+) -> None:
+    from src.tools.calc import calc
+
+    # 1. Transient failure succeeds on retry (step 2).
+    search_calls = 0
+
+    def flaky_search(query: str) -> str:
+        nonlocal search_calls
+        search_calls += 1
+        if search_calls == 1:
+            raise TimeoutError("Search request timed out.")
+        return f"Result for {query}"
+
+    registry1 = ToolRegistry()
+    registry1.register("search", flaky_search, description="search", arg_name="query")
+    responses1 = iter(
+        [
+            "Thought: Try search.\nAction: search\nAction Input: python",
+            "Thought: Retry search.\nAction: search\nAction Input: python",
+            "Thought: Done.\nFinal Answer: ok",
+        ]
+    )
+    res1 = react(
+        question="Retry transient?",
+        llm_fn=lambda _: next(responses1),
+        registry=registry1,
+        trace_dir=tmp_path,
+        save_trace=False,
+    )
+    assert res1.status == "success"
+    assert search_calls == 2
+    assert "timed out" in str(res1.trace["steps"][0]["error"]).lower()
+    assert res1.trace["steps"][1]["observation"] == "Result for python"
+    assert res1.trace["steps"][1]["error"] is None
+
+    # 2. Persistent transient failure blocks on 3rd identical attempt.
+    always_timeout_calls = 0
+
+    def always_timeout(_: str) -> str:
+        nonlocal always_timeout_calls
+        always_timeout_calls += 1
+        raise TimeoutError("Search request timed out.")
+
+    registry2 = ToolRegistry()
+    registry2.register("search", always_timeout, description="search", arg_name="query")
+    responses2 = iter(
+        [
+            "Action: search\nAction Input: python",
+            "Action: search\nAction Input: python",
+            "Action: search\nAction Input: python",
+            "Final Answer: stopped",
+        ]
+    )
+    res2 = react(
+        question="Block 3rd transient?",
+        llm_fn=lambda _: next(responses2),
+        registry=registry2,
+        trace_dir=tmp_path,
+        save_trace=False,
+    )
+    assert res2.status == "success"
+    assert always_timeout_calls == 2
+    assert "Duplicate tool call" in str(res2.trace["steps"][2]["error"])
+
+    # 3. Deterministic failure (calc("1/0")) blocks immediately on 2nd attempt.
+    calc_calls = 0
+
+    def tracked_calc(expr: str) -> dict[str, object]:
+        nonlocal calc_calls
+        calc_calls += 1
+        return calc(expr)
+
+    registry3 = ToolRegistry()
+    registry3.register("calc", tracked_calc, description="calc", arg_name="expression")
+    responses3 = iter(
+        [
+            "Action: calc\nAction Input: 1/0",
+            "Action: calc\nAction Input: 1/0",
+            "Final Answer: handled",
+        ]
+    )
+    res3 = react(
+        question="Block deterministic repeat?",
+        llm_fn=lambda _: next(responses3),
+        registry=registry3,
+        trace_dir=tmp_path,
+        save_trace=False,
+    )
+    assert res3.status == "success"
+    assert calc_calls == 1
+    assert res3.trace["steps"][0]["error"] == "Division by zero."
+    assert "Duplicate tool call" in str(res3.trace["steps"][1]["error"])

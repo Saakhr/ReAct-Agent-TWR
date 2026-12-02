@@ -17,7 +17,8 @@ if __package__ in (None, ""):
 from dotenv import load_dotenv
 
 from src import config
-from src.agent import AgentResult, ReActController
+from src.agent import AgentResult, ReActController, detect_ollama_model
+from src.prompts import split_react_messages
 from src.tools.registry import ToolRegistry
 
 _DEFAULT_OBS_PREVIEW_CHARS = 600
@@ -219,7 +220,7 @@ def build_openrouter_llm(
     def _call(prompt: str) -> str:
         request_kwargs: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": split_react_messages(prompt),
             "temperature": temperature,
         }
         if stop:
@@ -237,17 +238,42 @@ def build_openrouter_llm(
     return _call
 
 
+def resolve_provider(cli_provider: str | None = None) -> str:
+    """Resolve and validate the effective LLM provider from CLI flag or ``REACT_PROVIDER``."""
+    if cli_provider is not None:
+        normalized = cli_provider.strip().lower()
+        if normalized not in _SUPPORTED_PROVIDERS:
+            raise ValueError(
+                f"Unsupported provider '{cli_provider}'. "
+                "Choose 'ollama' or 'openrouter'."
+            )
+        return normalized
+
+    raw_env = (os.environ.get("REACT_PROVIDER") or "").strip().lower()
+    env_provider = raw_env or "ollama"
+    if env_provider not in _SUPPORTED_PROVIDERS:
+        raise ValueError(
+            f"Unsupported REACT_PROVIDER '{env_provider}'. "
+            "Choose 'ollama' or 'openrouter'."
+        )
+    return env_provider
+
+
 def resolve_model_name(provider: str, requested_model: str | None) -> str:
-    """Resolve the effective model name from CLI flag and environment variables."""
+    """Resolve the effective model name from CLI flag, env vars, or local Ollama."""
     if requested_model:
         return requested_model
-    env_model = os.environ.get("REACT_MODEL")
-    if env_model:
-        return env_model
     normalized = provider.strip().lower()
     if normalized == "openrouter":
-        return os.environ.get("OPENROUTER_MODEL") or config.OPENROUTER_DEFAULT_MODEL
-    return config.AGENT_DEFAULT_MODEL
+        return (
+            os.environ.get("OPENROUTER_MODEL")
+            or os.environ.get("REACT_MODEL")
+            or config.OPENROUTER_DEFAULT_MODEL
+        )
+    env_ollama = os.environ.get("OLLAMA_MODEL") or os.environ.get("REACT_MODEL")
+    if env_ollama:
+        return env_ollama
+    return detect_ollama_model(config.AGENT_DEFAULT_MODEL)
 
 
 def build_llm_fn(
@@ -311,13 +337,6 @@ def run_question(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for ``src.main``."""
-    default_provider = os.environ.get("REACT_PROVIDER", "ollama").strip().lower()
-    if default_provider not in _SUPPORTED_PROVIDERS:
-        raise ValueError(
-            f"Unsupported REACT_PROVIDER '{default_provider}'. "
-            "Choose 'ollama' or 'openrouter'."
-        )
-
     parser = argparse.ArgumentParser(
         prog="python -m src.main",
         description="Run the ReAct web research agent with live step-by-step terminal streaming.",
@@ -338,13 +357,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--provider",
         type=lambda s: s.strip().lower(),
         choices=_SUPPORTED_PROVIDERS,
-        default=default_provider,
-        help="LLM backend provider (default: ollama).",
+        default=None,
+        help="LLM backend provider (default: REACT_PROVIDER or ollama).",
     )
     parser.add_argument(
         "--model",
         default=None,
-        help="Model name (defaults to REACT_MODEL / OPENROUTER_MODEL / llama3).",
+        help=(
+            "Model name (defaults to OLLAMA_MODEL / OPENROUTER_MODEL / REACT_MODEL, "
+            "or auto-detected from local Ollama)."
+        ),
     )
     parser.add_argument(
         "--max-steps",
@@ -452,14 +474,15 @@ def main(
     out_stream = stdout if stdout is not None else sys.stdout
     in_stream = stdin if stdin is not None else sys.stdin
 
+    args = build_arg_parser().parse_args(list(argv) if argv is not None else None)
     try:
-        args = build_arg_parser().parse_args(list(argv) if argv is not None else None)
+        provider = resolve_provider(args.provider)
     except ValueError as exc:
         fallback_printer = TerminalStreamPrinter(stream=out_stream, no_color=True)
         fallback_printer._write_line(f"Error: {exc}")
         return 1
 
-    model = resolve_model_name(args.provider, args.model)
+    model = resolve_model_name(provider, args.model)
     printer = TerminalStreamPrinter(
         stream=out_stream,
         no_color=args.no_color,
@@ -476,7 +499,7 @@ def main(
                 question,
                 printer=printer,
                 model=model,
-                provider=args.provider,
+                provider=provider,
                 max_steps=args.max_steps,
                 temperature=args.temperature,
                 trace_dir=args.trace_dir,
@@ -493,7 +516,7 @@ def main(
         printer=printer,
         stdin=in_stream,
         model=model,
-        provider=args.provider,
+        provider=provider,
         max_steps=args.max_steps,
         temperature=args.temperature,
         trace_dir=args.trace_dir,
