@@ -18,6 +18,7 @@ AGENT_DEFAULT_MODEL: str = "llama3"  # Default Ollama model name
 AGENT_TEMPERATURE: float = 0.0       # Deterministic sampling temperature
 AGENT_PAGE_MAX_CHARS: int = 3000     # Default page character budget
 AGENT_TRACE_DIR: str = "traces"      # Output directory for JSON execution traces
+AGENT_STOP_SEQUENCES: tuple[str, ...] = ("Observation:",)  # Stop sequences for LLM calls
 
 # Read Tool configuration (validated by src/tools/read.py)
 READ_TIMEOUT: float = 10.0                 # Connect and read timeout (seconds)
