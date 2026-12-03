@@ -66,13 +66,18 @@ ReAct-Agent-TWR/
 │   │   ├── read.py           # SSRF-safe web page reader tool
 │   │   └── calc.py           # Safe AST calculator tool
 │   └── evaluation/
-│       ├── run_eval.py       # Evaluation runner (placeholder, not yet implemented)
-│       └── metrics.py        # Evaluation metrics (placeholder, not yet implemented)
+│       ├── run_eval.py       # Automated 30-question runner, resume & CSV/JSON output
+│       └── metrics.py        # Token F1, normalization, verification & error taxonomy
+├── reports/
+│   ├── evaluation_report.md  # Side-by-side manual verification & error analysis report
+│   └── results/              # Verified raw CSVs, JSON summaries & comparison metrics
 └── tests/
-    ├── test_tools.py         # 58 Search Tool unit tests
-    ├── test_read.py          # 64 Read Tool unit & integration tests
+    ├── test_tools.py         # 59 Search Tool unit tests
+    ├── test_read.py          # 66 Read Tool unit & integration tests
     ├── test_calc.py          # 66 Calculator, Registry & integration tests
-    └── test_agent.py         # 14 Controller, Parser, Registry & TraceLogger tests
+    ├── test_agent.py         # 55 Controller, Parser, Prompt & TraceLogger tests
+    ├── test_main.py          # 17 CLI, config & OpenRouter client tests
+    └── test_eval.py          # 6 Evaluation metrics & runner tests
 ```
 
 ---
@@ -142,23 +147,32 @@ print(result.status, "->", result.answer)
 python -m pytest -v
 ```
 
-### Evaluation Status
-`src/evaluation/run_eval.py` and `src/evaluation/metrics.py` are currently empty placeholders; automated evaluation over `data/questions.csv` is not yet implemented.
+### Run Automated Benchmark Evaluation
+```bash
+# Run all 30 questions in data/questions.csv using Ollama
+python -m src.evaluation.run_eval --provider ollama --model llama3 --run-tag ollama_llama3
+
+# Run via OpenRouter (supports incremental checkpointing & automatic resume)
+python -m src.evaluation.run_eval --provider openrouter --run-tag openrouter_eval --delay 1.5
+```
+
+- **Latest Results**: Full manual verification (`30/30` Ollama `llama3`: `11/30 = 36.67%` accuracy; OpenRouter `nvidia/nemotron-3.5-lightning:free`: `9/11 = 81.82%` on `Q01–Q11` before hitting OpenRouter's `free-models-per-day` 50-request quota at `Q12–Q30`) is documented in [`reports/evaluation_report.md`](reports/evaluation_report.md).
 
 ---
 
 ## Known Limitations
 
-- `src/evaluation/` is not implemented yet.
+- Free OpenRouter accounts without purchased credits (`< $10`) are limited to `50` free-model requests/day (`free-models-per-day`), and popular free models (e.g., `google/gemma-4-26b-a4b-it:free`) can return upstream `HTTP 429` shared-pool throttling.
 - `search` depends on third-party search engines (`ddgs`), which may throttle or return `202` depending on network/IP.
 - `read` uses `requests` after `socket.getaddrinfo()`, so DNS rebinding between check and TCP connect (TOCTOU) is a documented limitation.
-- `calc` supports standard arithmetic operators only (no scientific functions like `sin`/`sqrt`) and uses IEEE-754 floats.
+- `calc` supports standard arithmetic operators only (no scientific functions or calendar/date arithmetic such as `"September 14 - June 16"`).
 
 ---
 
 ## Detailed Documentation
 
 - [REACT_CONTROLLER.md](REACT_CONTROLLER.md) — Controller loop, parser, prompts, and JSON trace logger
+- [reports/evaluation_report.md](reports/evaluation_report.md) — 30-question benchmark results, manual verification, and error taxonomy
 - [ISSUES_AND_FIXES.md](ISSUES_AND_FIXES.md) — Issues encountered across Ollama (`llama3`), OpenRouter, tools, and parser/controller fixes
 - [TOOL_REGISTRY.md](TOOL_REGISTRY.md) — Tool registration, `ToolSpec`, dispatch, serialization, and error handling
 - [SEARCH_TOOL.md](SEARCH_TOOL.md) — DuckDuckGo web search tool

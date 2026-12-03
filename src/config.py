@@ -22,7 +22,7 @@ AGENT_TRACE_DIR: str = "traces"      # Output directory for JSON execution trace
 AGENT_STOP_SEQUENCES: tuple[str, ...] = ("Observation:",)  # Stop sequences for LLM calls
 AGENT_OLLAMA_NUM_CTX: int = 8192     # Default context window passed to Ollama
 OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"  # Default OpenRouter API base URL
-OPENROUTER_DEFAULT_MODEL: str = "nvidia/nemotron-3.5-super-vl:free"  # Default OpenRouter model slug
+OPENROUTER_DEFAULT_MODEL: str = "nvidia/nemotron-3.5-lightning:free"  # Default OpenRouter model slug
 OPENROUTER_TIMEOUT: float = 120.0    # Default OpenRouter request timeout (seconds)
 
 # Read Tool configuration (validated by src/tools/read.py)

@@ -168,7 +168,7 @@ def test_resolve_model_name_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:7b")
     assert resolve_model_name("ollama", None) == "qwen2.5:7b"
 
-    assert resolve_model_name("openrouter", None) == "nvidia/nemotron-3.5-super-vl:free"
+    assert resolve_model_name("openrouter", None) == "nvidia/nemotron-3.5-lightning:free"
     monkeypatch.setenv("REACT_MODEL", "llama3:8b-instruct-q3_K_S")
     monkeypatch.setenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct")
     assert resolve_model_name("openrouter", None) == "meta-llama/llama-3.3-70b-instruct"
@@ -208,7 +208,7 @@ def test_build_openrouter_llm_uses_openrouter_defaults_and_headers(
     monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_APP_NAME", raising=False)
 
-    llm = build_openrouter_llm(model="nvidia/nemotron-3.5-super-vl:free", temperature=0.0)
+    llm = build_openrouter_llm(model="google/gemma-4-26b-a4b-it:free", temperature=0.0)
     assert llm("Hi") == "Thought: Done.\nFinal Answer: ok"
     assert captured["client"] == {
         "api_key": "sk-or-test",
@@ -227,7 +227,7 @@ def test_build_openrouter_llm_requires_api_key(
 ) -> None:
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY"):
-        build_openrouter_llm(model="nvidia/nemotron-3.5-super-vl:free", temperature=0.0)
+        build_openrouter_llm(model="google/gemma-4-26b-a4b-it:free", temperature=0.0)
 
 
 def test_main_cli_provider_openrouter_end_to_end(
@@ -263,7 +263,7 @@ def test_main_cli_provider_openrouter_end_to_end(
 
     assert code == 0
     assert captured["base_url"] == "https://openrouter.ai/api/v1"
-    assert captured["model"] == "nvidia/nemotron-3.5-super-vl:free"
+    assert captured["model"] == "google/gemma-4-26b-a4b-it:free"
     assert "Final Answer: 42" in out.getvalue()
 
 
@@ -380,7 +380,7 @@ def test_build_openrouter_llm_reuses_client_passes_timeout_and_rejects_empty_cho
         "What is 2+2?",
         printer=TerminalStreamPrinter(stream=out, no_color=True),
         provider="openrouter",
-        model="nvidia/nemotron-3.5-super-vl:free",
+        model="google/gemma-4-26b-a4b-it:free",
         save_trace=False,
         registry=registry,
     )
@@ -390,7 +390,7 @@ def test_build_openrouter_llm_reuses_client_passes_timeout_and_rejects_empty_cho
     assert client_inits[0]["timeout"] == 120.0
 
     llm = build_openrouter_llm(
-        model="nvidia/nemotron-3.5-super-vl:free",
+        model="google/gemma-4-26b-a4b-it:free",
         temperature=0.0,
         api_key="sk-or-reuse",
         timeout=45.0,
@@ -452,8 +452,8 @@ def test_mixed_case_and_invalid_react_provider_handling(
     assert args.provider is None
     provider = resolve_provider(args.provider)
     assert provider == "openrouter"
-    assert resolve_model_name(provider, None) == "nvidia/nemotron-3.5-super-vl:free"
-    assert resolve_model_name(" OpenRouter ", None) == "nvidia/nemotron-3.5-super-vl:free"
+    assert resolve_model_name(provider, None) == "nvidia/nemotron-3.5-lightning:free"
+    assert resolve_model_name(" OpenRouter ", None) == "nvidia/nemotron-3.5-lightning:free"
 
     monkeypatch.setenv("REACT_PROVIDER", "")
     assert resolve_provider(build_arg_parser().parse_args([]).provider) == "ollama"
@@ -510,7 +510,7 @@ def test_build_openrouter_llm_splits_system_and_user_messages(
     monkeypatch.setattr(main_module, "split_react_messages", tracked_split)
     monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
     llm = build_openrouter_llm(
-        model="nvidia/nemotron-3.5-super-vl:free",
+        model="google/gemma-4-26b-a4b-it:free",
         temperature=0.0,
         api_key="sk-or-split",
     )
