@@ -11,6 +11,7 @@ from typing import Any
 
 from src import config
 from src.action_parser import ActionParsingError, parse_step, truncate_at_stop
+from src.memory import format_memory_context
 from src.prompts import build_react_prompt, split_react_messages
 from src.tools.registry import (
     ToolExecutionError,
@@ -207,6 +208,9 @@ class ReActController:
         stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         num_ctx: int | None = config.AGENT_OLLAMA_NUM_CTX,
+        memory: Any | None = None,
+        memory_top_k: int = config.MEMORY_TOP_K,
+        memory_min_score: float | None = None,
     ) -> None:
         if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
             raise ValueError(f"max_steps must be a positive integer, got {max_steps!r}.")
@@ -214,6 +218,14 @@ class ReActController:
             isinstance(num_ctx, bool) or not isinstance(num_ctx, int) or num_ctx < 1
         ):
             raise ValueError(f"num_ctx must be a positive integer or None, got {num_ctx!r}.")
+        if (
+            isinstance(memory_top_k, bool)
+            or not isinstance(memory_top_k, int)
+            or memory_top_k < 1
+        ):
+            raise ValueError(
+                f"memory_top_k must be a positive integer, got {memory_top_k!r}."
+            )
 
         resolved_model = (
             detect_ollama_model(config.AGENT_DEFAULT_MODEL)
@@ -235,6 +247,9 @@ class ReActController:
         self.trace_dir = trace_dir
         self.save_trace = save_trace
         self.on_event = on_event
+        self.memory = memory
+        self.memory_top_k = memory_top_k
+        self.memory_min_score = memory_min_score
 
     def _emit(self, event: dict[str, Any]) -> None:
         if self.on_event is not None:
@@ -258,7 +273,7 @@ class ReActController:
     ) -> AgentResult:
         trace_data = logger.finish(status=status, final_answer=answer)
         trace_path = logger.save() if self.save_trace else None
-        return AgentResult(
+        result = AgentResult(
             question=question,
             answer=answer,
             status=status,
@@ -266,6 +281,26 @@ class ReActController:
             trace=trace_data,
             trace_path=trace_path,
         )
+        if self.memory is not None and status == "success":
+            try:
+                warn_before = getattr(self.memory, "last_warning", None)
+                saved = self.memory.remember(result)
+                warn_after = getattr(self.memory, "last_warning", None)
+                if warn_after and warn_after != warn_before:
+                    self._emit({"event": "memory_warning", "warning": warn_after})
+                if saved is not None:
+                    self._emit(
+                        {
+                            "event": "memory_saved",
+                            "backend": saved.embed_backend,
+                            "embed_model": saved.embed_model,
+                        }
+                    )
+            except Exception as exc:
+                self._emit(
+                    {"event": "memory_warning", "warning": f"Memory store skipped: {exc}"}
+                )
+        return result
 
     def run(self, question: str) -> AgentResult:
         """Execute the ReAct loop for ``question`` up to ``self.max_steps``."""
@@ -283,6 +318,41 @@ class ReActController:
         tool_descriptions = self.registry.format_descriptions()
         call_attempts: dict[tuple[str, str], tuple[int, bool]] = {}
 
+        memory_context = ""
+        if self.memory is not None:
+            try:
+                warn_before = getattr(self.memory, "last_warning", None)
+                matches = self.memory.search(
+                    clean_question,
+                    top_k=self.memory_top_k,
+                    min_score=self.memory_min_score,
+                )
+                warn_after = getattr(self.memory, "last_warning", None)
+                if warn_after and warn_after != warn_before:
+                    self._emit({"event": "memory_warning", "warning": warn_after})
+                memory_context = format_memory_context(
+                    matches, max_chars=config.MEMORY_MAX_CONTEXT_CHARS
+                )
+                self._emit(
+                    {
+                        "event": "memory_retrieved",
+                        "count": len(matches),
+                        "backend": getattr(self.memory, "active_backend", "unknown"),
+                        "matches": [
+                            {
+                                "question": m.question,
+                                "score": m.score,
+                                "created_at": m.created_at,
+                            }
+                            for m in matches
+                        ],
+                    }
+                )
+            except Exception as exc:
+                self._emit(
+                    {"event": "memory_warning", "warning": f"Memory lookup failed: {exc}"}
+                )
+
         for step_num in range(1, self.max_steps + 1):
             step_start = time.monotonic()
             self._emit(
@@ -296,6 +366,7 @@ class ReActController:
                 question=clean_question,
                 history=history,
                 tool_descriptions=tool_descriptions,
+                memory_context=memory_context,
             )
 
             try:
@@ -485,6 +556,9 @@ def react(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     temperature: float = config.AGENT_TEMPERATURE,
     num_ctx: int | None = config.AGENT_OLLAMA_NUM_CTX,
+    memory: Any | None = None,
+    memory_top_k: int = config.MEMORY_TOP_K,
+    memory_min_score: float | None = None,
 ) -> AgentResult:
     """Run the ReAct controller on a single question."""
     controller = ReActController(
@@ -498,5 +572,8 @@ def react(
         stop=stop,
         on_event=on_event,
         num_ctx=num_ctx,
+        memory=memory,
+        memory_top_k=memory_top_k,
+        memory_min_score=memory_min_score,
     )
     return controller.run(question)

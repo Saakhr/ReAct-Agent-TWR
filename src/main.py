@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 from src import config
 from src.agent import AgentResult, ReActController, detect_ollama_model
+from src.memory import VectorMemoryStore, index_traces
 from src.prompts import split_react_messages
 from src.tools.registry import ToolRegistry
 
@@ -150,6 +151,37 @@ class TerminalStreamPrinter:
             )
             self._write_line()
             self._write_line(label)
+            return
+
+        if kind == "memory_retrieved":
+            count = int(event.get("count", 0))
+            backend = event.get("backend", "unknown")
+            matches = event.get("matches") or []
+            if count > 0 and matches:
+                top_score = float(matches[0].get("score", 0.0))
+                msg = (
+                    f"[memory: retrieved {count} past query(s) | "
+                    f"backend={backend} | top_score={top_score:.2f}]"
+                )
+            else:
+                msg = f"[memory: 0 matching past queries | backend={backend}]"
+            self._write_line(self._style(msg, _ANSI_DIM))
+            return
+
+        if kind == "memory_saved":
+            backend = event.get("backend", "unknown")
+            embed_model = event.get("embed_model", "")
+            self._write_line(
+                self._style(
+                    f"[memory: saved run | backend={backend} | embed_model={embed_model}]",
+                    _ANSI_DIM,
+                )
+            )
+            return
+
+        if kind == "memory_warning":
+            warning = event.get("warning", "")
+            self._write_line(self._style(f"[memory warning: {warning}]", _ANSI_YELLOW))
 
     def print_summary(self, result: AgentResult, elapsed_seconds: float) -> None:
         """Print compact post-run metadata."""
@@ -306,6 +338,9 @@ def run_question(
     stop: Sequence[str] | None = config.AGENT_STOP_SEQUENCES,
     llm_fn: Callable[[str], str] | None = None,
     registry: ToolRegistry | None = None,
+    memory: VectorMemoryStore | None = None,
+    memory_top_k: int = config.MEMORY_TOP_K,
+    memory_min_score: float | None = None,
 ) -> AgentResult:
     """Execute one question with live step-by-step terminal streaming."""
     resolved_llm = llm_fn or build_llm_fn(
@@ -324,6 +359,9 @@ def run_question(
         save_trace=save_trace,
         stop=stop,
         on_event=printer.handle_event,
+        memory=memory,
+        memory_top_k=memory_top_k,
+        memory_min_score=memory_min_score,
     )
     printer._write_line(
         printer._style(f"Question: {question.strip()}", _ANSI_BOLD)
@@ -400,6 +438,38 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable ANSI color formatting.",
     )
+    parser.add_argument(
+        "--memory",
+        action="store_true",
+        help="Enable persistent SQLite vector memory for past queries.",
+    )
+    parser.add_argument(
+        "--memory-db",
+        default=config.MEMORY_DB_PATH,
+        help=f"SQLite vector memory database path (default: {config.MEMORY_DB_PATH}).",
+    )
+    parser.add_argument(
+        "--memory-backend",
+        choices=("auto", "ollama", "lexical"),
+        default="auto",
+        help="Embedding backend for --memory (default: auto).",
+    )
+    parser.add_argument(
+        "--memory-embed-model",
+        default=None,
+        help="Ollama embedding model override for --memory (defaults to OLLAMA_EMBED_MODEL or auto-detected).",
+    )
+    parser.add_argument(
+        "--memory-top-k",
+        type=int,
+        default=config.MEMORY_TOP_K,
+        help=f"Maximum past queries injected per run (default: {config.MEMORY_TOP_K}).",
+    )
+    parser.add_argument(
+        "--index-traces",
+        action="store_true",
+        help="Index successful JSON traces from --trace-dir into --memory-db.",
+    )
     return parser
 
 
@@ -415,6 +485,8 @@ def _run_repl(
     save_trace: bool,
     llm_fn: Callable[[str], str] | None,
     registry: ToolRegistry | None,
+    memory: VectorMemoryStore | None = None,
+    memory_top_k: int = config.MEMORY_TOP_K,
 ) -> int:
     printer._write_line(
         printer._style(
@@ -453,6 +525,8 @@ def _run_repl(
                 save_trace=save_trace,
                 llm_fn=llm_fn,
                 registry=registry,
+                memory=memory,
+                memory_top_k=memory_top_k,
             )
         except KeyboardInterrupt:
             printer._write_line()
@@ -468,6 +542,7 @@ def main(
     registry: ToolRegistry | None = None,
     stdin: TextIO | None = None,
     stdout: TextIO | None = None,
+    memory: VectorMemoryStore | None = None,
 ) -> int:
     """CLI entry point returning an integer process exit code."""
     load_dotenv()
@@ -493,37 +568,86 @@ def main(
     if question is None and args.question_words:
         question = " ".join(args.question_words).strip()
 
-    if question:
+    needs_memory_store = args.memory or args.index_traces
+    owns_memory = memory is None and needs_memory_store
+    active_memory = memory
+    if active_memory is None and needs_memory_store:
         try:
-            result = run_question(
-                question,
-                printer=printer,
-                model=model,
-                provider=provider,
-                max_steps=args.max_steps,
-                temperature=args.temperature,
-                trace_dir=args.trace_dir,
-                save_trace=not args.no_trace,
-                llm_fn=llm_fn,
-                registry=registry,
+            active_memory = VectorMemoryStore(
+                db_path=args.memory_db,
+                embed_model=args.memory_embed_model,
+                embed_backend=args.memory_backend,
             )
         except Exception as exc:
             printer._write_line(printer._style(f"Error: {exc}", _ANSI_BOLD, _ANSI_RED))
             return 1
-        return 0 if result.status == "success" else 1
 
-    return _run_repl(
-        printer=printer,
-        stdin=in_stream,
-        model=model,
-        provider=provider,
-        max_steps=args.max_steps,
-        temperature=args.temperature,
-        trace_dir=args.trace_dir,
-        save_trace=not args.no_trace,
-        llm_fn=llm_fn,
-        registry=registry,
-    )
+    try:
+        if args.index_traces and active_memory is not None:
+            warn_before = active_memory.last_warning
+            try:
+                stats = index_traces(trace_dir=args.trace_dir, store=active_memory)
+            except Exception as exc:
+                printer._write_line(printer._style(f"Error: {exc}", _ANSI_BOLD, _ANSI_RED))
+                return 1
+            if active_memory.last_warning and active_memory.last_warning != warn_before:
+                printer._write_line(
+                    printer._style(
+                        f"[memory warning: {active_memory.last_warning}]",
+                        _ANSI_YELLOW,
+                    )
+                )
+            printer._write_line(
+                printer._style(
+                    f"[memory: indexed {stats.indexed} trace(s) from {args.trace_dir} "
+                    f"(scanned={stats.scanned}, skipped_existing={stats.skipped_existing}, "
+                    f"backend={stats.embed_backend})]",
+                    _ANSI_DIM,
+                )
+            )
+            if not question and not args.memory:
+                return 0
+
+        controller_memory = active_memory if (args.memory or memory is not None) else None
+
+        if question:
+            try:
+                result = run_question(
+                    question,
+                    printer=printer,
+                    model=model,
+                    provider=provider,
+                    max_steps=args.max_steps,
+                    temperature=args.temperature,
+                    trace_dir=args.trace_dir,
+                    save_trace=not args.no_trace,
+                    llm_fn=llm_fn,
+                    registry=registry,
+                    memory=controller_memory,
+                    memory_top_k=args.memory_top_k,
+                )
+            except Exception as exc:
+                printer._write_line(printer._style(f"Error: {exc}", _ANSI_BOLD, _ANSI_RED))
+                return 1
+            return 0 if result.status == "success" else 1
+
+        return _run_repl(
+            printer=printer,
+            stdin=in_stream,
+            model=model,
+            provider=provider,
+            max_steps=args.max_steps,
+            temperature=args.temperature,
+            trace_dir=args.trace_dir,
+            save_trace=not args.no_trace,
+            llm_fn=llm_fn,
+            registry=registry,
+            memory=controller_memory,
+            memory_top_k=args.memory_top_k,
+        )
+    finally:
+        if owns_memory and active_memory is not None:
+            active_memory.close()
 
 
 if __name__ == "__main__":

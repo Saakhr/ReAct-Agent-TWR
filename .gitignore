@@ -15,4 +15,5 @@ htmlcov/
 
 # Generated traces & logs
 traces/
+memory/
 logs/*.log

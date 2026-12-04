@@ -40,3 +40,12 @@ CALC_MAX_AST_NODES: int = 100          # Maximum AST nodes to prevent CPU DoS
 CALC_MAX_AST_DEPTH: int = 20           # Maximum AST nesting depth
 CALC_MAX_ABS_VALUE: float = 1e15       # Maximum magnitude for literals & results
 CALC_MAX_EXPONENT: float = 1000.0      # Maximum exponent magnitude for **
+
+# Vector Memory configuration (used by src/memory.py, src/agent.py, and src/main.py)
+MEMORY_DB_PATH: str = "memory/queries.db"  # Default SQLite vector store path
+MEMORY_EMBED_MODEL: str = ""               # Optional Ollama embedding model override
+MEMORY_TOP_K: int = 2                      # Maximum retrieved past queries per run
+MEMORY_MIN_SCORE: float = 0.55             # Minimum cosine similarity for dense embeddings
+MEMORY_LEXICAL_MIN_SCORE: float = 0.30     # Minimum cosine similarity for lexical fallback
+MEMORY_MAX_CONTEXT_CHARS: int = 600        # Character budget for injected memory block
+MEMORY_MAX_CANDIDATES: int = 1000          # Maximum candidate rows scanned per search

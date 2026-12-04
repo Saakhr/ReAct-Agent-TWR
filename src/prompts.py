@@ -64,6 +64,7 @@ def build_react_prompt(
     question: str,
     history: str = "",
     tool_descriptions: str | None = None,
+    memory_context: str = "",
 ) -> str:
     """Build the full ReAct prompt from the system template and step history."""
     tools_block = (
@@ -75,6 +76,10 @@ def build_react_prompt(
         tool_descriptions=tools_block,
         question=question.strip(),
     )
+    clean_memory = memory_context.strip()
+    if clean_memory:
+        memory_block = f"Past similar queries:\n{clean_memory}\n\n"
+        base = base.replace("\n=== TASK ===\n", f"\n=== TASK ===\n{memory_block}", 1)
     return base + history
 
 
