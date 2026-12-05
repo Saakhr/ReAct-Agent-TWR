@@ -59,6 +59,17 @@ Final Answer: Lyon has 168,549 more residents than Nice (522,250 vs. 353,701).
 Question: {question}
 """
 
+VANILLA_SYSTEM_PROMPT = """You are a concise, accurate assistant. Answer the user's question directly using your own knowledge. Do not invent citations or tool outputs. If you are unsure or the event is after your knowledge cutoff, state clearly that you do not know.
+
+=== TASK ===
+Question: {question}
+"""
+
+
+def build_vanilla_prompt(question: str) -> str:
+    """Build a direct-QA prompt for the no-tools vanilla LLM baseline."""
+    return VANILLA_SYSTEM_PROMPT.format(question=question.strip())
+
 
 def build_react_prompt(
     question: str,
