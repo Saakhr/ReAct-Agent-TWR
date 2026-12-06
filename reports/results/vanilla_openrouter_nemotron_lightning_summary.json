@@ -1,0 +1,52 @@
+{
+  "provider": "openrouter",
+  "model": "nvidia/nemotron-3.5-lightning:free",
+  "mode": "vanilla",
+  "run_tag": "vanilla_openrouter_nemotron_lightning",
+  "csv_path": "reports/results/vanilla_openrouter_nemotron_lightning_raw.csv",
+  "trace_dir": "traces/vanilla_openrouter_nemotron_lightning",
+  "metrics": {
+    "total_questions": 30,
+    "success_count": 30,
+    "max_steps_count": 0,
+    "error_count": 0,
+    "verified_count": 30,
+    "verified_correct_count": 2,
+    "accuracy": 0.0667,
+    "avg_steps": 1.0,
+    "avg_duration_seconds": 7.972,
+    "avg_reasoning_score": 2.267,
+    "total_tool_calls": 0,
+    "total_tool_errors": 0,
+    "tool_call_accuracy": null,
+    "tool_selection_accuracy": 0.0,
+    "tool_usage_counts": {},
+    "error_category_counts": {
+      "none": 2,
+      "wrong_or_incomplete_reasoning": 28
+    },
+    "by_type": {
+      "comparative": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 0,
+        "accuracy": 0.0,
+        "avg_reasoning_score": 2.1
+      },
+      "factual": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 0,
+        "accuracy": 0.0,
+        "avg_reasoning_score": 2.1
+      },
+      "multi-hop": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 2,
+        "accuracy": 0.2,
+        "avg_reasoning_score": 2.6
+      }
+    }
+  }
+}

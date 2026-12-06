@@ -135,8 +135,29 @@ def suggest_error_category(trace: Mapping[str, Any]) -> str:
     return "none"
 
 
+def _parse_nonneg_int(value: Any) -> int:
+    """Parse a non-negative integer field, returning ``0`` when unset or invalid."""
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        parsed = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, parsed)
+
+
+def _row_matches_tool_focus(row_tools: set[str], tool_focus: str) -> bool:
+    """Return True when invoked tools cover required lookup/math tools in ``tool_focus``."""
+    required = {token.strip().lower() for token in tool_focus.split("+") if token.strip()}
+    if "search" in required and "search" not in row_tools:
+        return False
+    if "calc" in required and "calc" not in row_tools:
+        return False
+    return bool(required)
+
+
 def compute_summary_metrics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Aggregate accuracy, latency, step counts, tool usage, reasoning, and error stats."""
+    """Aggregate accuracy, tool accuracy, latency, steps, reasoning, and error stats."""
     row_list = list(rows)
     total = len(row_list)
     if total == 0:
@@ -151,6 +172,10 @@ def compute_summary_metrics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]
             "avg_steps": 0.0,
             "avg_duration_seconds": 0.0,
             "avg_reasoning_score": None,
+            "total_tool_calls": 0,
+            "total_tool_errors": 0,
+            "tool_call_accuracy": None,
+            "tool_selection_accuracy": None,
             "tool_usage_counts": {},
             "error_category_counts": {},
             "by_type": {},
@@ -165,6 +190,9 @@ def compute_summary_metrics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]
     duration_values: list[float] = []
     reasoning_values: list[float] = []
     verified_flags: list[bool] = []
+    total_tool_errors = 0
+    focus_total = 0
+    focus_matches = 0
 
     for row in row_list:
         status = str(row.get("status") or "unknown")
@@ -183,11 +211,21 @@ def compute_summary_metrics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]
         except (TypeError, ValueError):
             pass
 
+        row_tool_names: set[str] = set()
         tools_raw = str(row.get("tools_used") or "")
         for tool_entry in tools_raw.split(","):
             tool_name = tool_entry.strip()
             if tool_name:
                 tool_counts[tool_name] += 1
+                row_tool_names.add(tool_name.lower())
+
+        total_tool_errors += _parse_nonneg_int(row.get("tool_error_count"))
+
+        tool_focus = str(row.get("tool_focus") or "").strip()
+        if tool_focus:
+            focus_total += 1
+            if _row_matches_tool_focus(row_tool_names, tool_focus):
+                focus_matches += 1
 
         verified = parse_bool_flag(row.get("manual_correct"))
         if verified is not None:
@@ -205,6 +243,15 @@ def compute_summary_metrics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]
     verified_correct = sum(1 for flag in verified_flags if flag)
     accuracy = (
         round(verified_correct / verified_count, 4) if verified_count > 0 else None
+    )
+    total_tool_calls = sum(tool_counts.values())
+    tool_call_accuracy = (
+        round(max(0, total_tool_calls - total_tool_errors) / total_tool_calls, 4)
+        if total_tool_calls > 0
+        else None
+    )
+    tool_selection_accuracy = (
+        round(focus_matches / focus_total, 4) if focus_total > 0 else None
     )
 
     by_type_summary: dict[str, dict[str, Any]] = {}
@@ -251,6 +298,10 @@ def compute_summary_metrics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]
             if reasoning_values
             else None
         ),
+        "total_tool_calls": total_tool_calls,
+        "total_tool_errors": total_tool_errors,
+        "tool_call_accuracy": tool_call_accuracy,
+        "tool_selection_accuracy": tool_selection_accuracy,
         "tool_usage_counts": dict(sorted(tool_counts.items())),
         "error_category_counts": dict(sorted(error_cat_counts.items())),
         "by_type": by_type_summary,

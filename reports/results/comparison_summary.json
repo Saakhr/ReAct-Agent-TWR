@@ -1,0 +1,224 @@
+{
+  "ollama_llama3_full_30": {
+    "total_questions": 30,
+    "success_count": 27,
+    "max_steps_count": 3,
+    "error_count": 0,
+    "verified_count": 30,
+    "verified_correct_count": 11,
+    "accuracy": 0.3667,
+    "avg_steps": 4.833,
+    "avg_duration_seconds": 51.526,
+    "avg_reasoning_score": 3.0,
+    "total_tool_calls": 118,
+    "total_tool_errors": 23,
+    "tool_call_accuracy": 0.8051,
+    "tool_selection_accuracy": 0.8333,
+    "tool_usage_counts": {
+      "calc": 17,
+      "read": 18,
+      "search": 83
+    },
+    "error_category_counts": {
+      "calc_error_or_skipped": 5,
+      "loop_or_duplicate": 2,
+      "none": 11,
+      "search_empty_or_failed": 3,
+      "wrong_or_incomplete_reasoning": 9
+    },
+    "by_type": {
+      "comparative": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 2,
+        "accuracy": 0.2,
+        "avg_reasoning_score": 2.7
+      },
+      "factual": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 5,
+        "accuracy": 0.5,
+        "avg_reasoning_score": 3.3
+      },
+      "multi-hop": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 4,
+        "accuracy": 0.4,
+        "avg_reasoning_score": 3.0
+      }
+    }
+  },
+  "openrouter_nemotron_lightning_full_30": {
+    "total_questions": 30,
+    "success_count": 23,
+    "max_steps_count": 7,
+    "error_count": 0,
+    "verified_count": 30,
+    "verified_correct_count": 20,
+    "accuracy": 0.6667,
+    "avg_steps": 5.733,
+    "avg_duration_seconds": 78.594,
+    "avg_reasoning_score": 3.067,
+    "total_tool_calls": 118,
+    "total_tool_errors": 35,
+    "tool_call_accuracy": 0.7034,
+    "tool_selection_accuracy": 0.5667,
+    "tool_usage_counts": {
+      "calc": 1,
+      "read": 9,
+      "search": 108
+    },
+    "error_category_counts": {
+      "loop_or_duplicate": 5,
+      "none": 20,
+      "parse_error": 2,
+      "search_empty_or_failed": 1,
+      "wrong_or_incomplete_reasoning": 2
+    },
+    "by_type": {
+      "comparative": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 7,
+        "accuracy": 0.7,
+        "avg_reasoning_score": 3.2
+      },
+      "factual": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 8,
+        "accuracy": 0.8,
+        "avg_reasoning_score": 3.6
+      },
+      "multi-hop": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 5,
+        "accuracy": 0.5,
+        "avg_reasoning_score": 2.4
+      }
+    }
+  },
+  "vanilla_ollama_llama3_full_30": {
+    "total_questions": 30,
+    "success_count": 30,
+    "max_steps_count": 0,
+    "error_count": 0,
+    "verified_count": 30,
+    "verified_correct_count": 1,
+    "accuracy": 0.0333,
+    "avg_steps": 1.0,
+    "avg_duration_seconds": 4.509,
+    "avg_reasoning_score": 1.733,
+    "total_tool_calls": 0,
+    "total_tool_errors": 0,
+    "tool_call_accuracy": null,
+    "tool_selection_accuracy": 0.0,
+    "tool_usage_counts": {},
+    "error_category_counts": {
+      "none": 1,
+      "wrong_or_incomplete_reasoning": 29
+    },
+    "by_type": {
+      "comparative": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 0,
+        "accuracy": 0.0,
+        "avg_reasoning_score": 1.4
+      },
+      "factual": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 0,
+        "accuracy": 0.0,
+        "avg_reasoning_score": 1.8
+      },
+      "multi-hop": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 1,
+        "accuracy": 0.1,
+        "avg_reasoning_score": 2.0
+      }
+    }
+  },
+  "vanilla_openrouter_nemotron_lightning_full_30": {
+    "total_questions": 30,
+    "success_count": 30,
+    "max_steps_count": 0,
+    "error_count": 0,
+    "verified_count": 30,
+    "verified_correct_count": 2,
+    "accuracy": 0.0667,
+    "avg_steps": 1.0,
+    "avg_duration_seconds": 7.972,
+    "avg_reasoning_score": 2.267,
+    "total_tool_calls": 0,
+    "total_tool_errors": 0,
+    "tool_call_accuracy": null,
+    "tool_selection_accuracy": 0.0,
+    "tool_usage_counts": {},
+    "error_category_counts": {
+      "none": 2,
+      "wrong_or_incomplete_reasoning": 28
+    },
+    "by_type": {
+      "comparative": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 0,
+        "accuracy": 0.0,
+        "avg_reasoning_score": 2.1
+      },
+      "factual": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 0,
+        "accuracy": 0.0,
+        "avg_reasoning_score": 2.1
+      },
+      "multi-hop": {
+        "count": 10,
+        "verified_count": 10,
+        "correct_count": 2,
+        "accuracy": 0.2,
+        "avg_reasoning_score": 2.6
+      }
+    }
+  },
+  "react_vs_vanilla_deltas": {
+    "ollama_llama3": {
+      "accuracy_gain": 0.3334,
+      "correct_count_gain": 10,
+      "reasoning_score_gain": 1.267,
+      "by_type_accuracy_gain": {
+        "factual": 0.5,
+        "comparative": 0.2,
+        "multi-hop": 0.3
+      }
+    },
+    "openrouter_nemotron_lightning": {
+      "accuracy_gain": 0.6,
+      "correct_count_gain": 18,
+      "reasoning_score_gain": 0.8,
+      "by_type_accuracy_gain": {
+        "factual": 0.8,
+        "comparative": 0.7,
+        "multi-hop": 0.3
+      }
+    },
+    "react_openrouter_vs_ollama": {
+      "accuracy_gain": 0.3,
+      "correct_count_gain": 9,
+      "reasoning_score_gain": 0.067
+    },
+    "vanilla_openrouter_vs_ollama": {
+      "accuracy_gain": 0.0334,
+      "correct_count_gain": 1,
+      "reasoning_score_gain": 0.534
+    }
+  }
+}

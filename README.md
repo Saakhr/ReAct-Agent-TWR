@@ -149,14 +149,20 @@ python -m pytest -v
 
 ### Run Automated Benchmark Evaluation
 ```bash
-# Run all 30 questions in data/questions.csv using Ollama
+# Run all 30 questions in data/questions.csv using Ollama (ReAct)
 python -m src.evaluation.run_eval --provider ollama --model llama3 --run-tag ollama_llama3
 
 # Run via OpenRouter (supports incremental checkpointing & automatic resume)
 python -m src.evaluation.run_eval --provider openrouter --run-tag openrouter_eval --delay 1.5
+
+# Run no-tools Vanilla baseline (--mode vanilla)
+python -m src.evaluation.run_eval --mode vanilla --provider openrouter --model nvidia/nemotron-3.5-lightning:free --run-tag vanilla_openrouter_nemotron_lightning --delay 1.5
 ```
 
-- **Latest Results**: Full manual verification (`30/30` Ollama `llama3`: `11/30 = 36.67%` accuracy; OpenRouter `nvidia/nemotron-3.5-lightning:free`: `9/11 = 81.82%` on `Q01–Q11` before hitting OpenRouter's `free-models-per-day` 50-request quota at `Q12–Q30`) is documented in [`reports/evaluation_report.md`](reports/evaluation_report.md).
+- **Latest Results (`30/30` Verified ReAct vs. Vanilla)**:
+  - **Ollama `llama3`**: ReAct **`11/30` (`36.67%`)** vs. Vanilla **`1/30` (`3.33%`)** (`+33.34 pp` lift).
+  - **OpenRouter `nvidia/nemotron-3.5-lightning:free`**: ReAct **`20/30` (`66.67%`)** vs. Vanilla **`2/30` (`6.67%`)** (`+60.00 pp` lift).
+  - Full question-by-question verification and error taxonomy are documented in [`reports/evaluation_report.md`](reports/evaluation_report.md).
 
 ---
 

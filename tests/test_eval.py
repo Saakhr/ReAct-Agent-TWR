@@ -100,9 +100,67 @@ def test_compute_summary_metrics_aggregates_correctly() -> None:
     assert summary["avg_duration_seconds"] == 7.0
     assert summary["avg_reasoning_score"] == 3.5
     assert summary["tool_usage_counts"] == {"calc": 1, "read": 1, "search": 2}
+    assert summary["total_tool_calls"] == 4
+    assert summary["total_tool_errors"] == 0
+    assert summary["tool_call_accuracy"] == 1.0
+    assert summary["tool_selection_accuracy"] is None
     assert summary["error_category_counts"] == {"loop_or_duplicate": 1, "none": 1}
     assert summary["by_type"]["factual"]["accuracy"] == 1.0
     assert summary["by_type"]["comparative"]["accuracy"] == 0.0
+
+
+def test_compute_summary_metrics_tool_accuracy_and_selection() -> None:
+    rows = [
+        {
+            "type": "factual",
+            "tool_focus": "search+read",
+            "status": "success",
+            "steps_taken": 3,
+            "duration_seconds": 5.0,
+            "tools_used": "search,read",
+            "tool_error_count": 0,
+            "manual_correct": "true",
+            "reasoning_score": "5",
+            "error_category": "none",
+        },
+        {
+            "type": "comparative",
+            "tool_focus": "search+read+calc",
+            "status": "success",
+            "steps_taken": 4,
+            "duration_seconds": 8.0,
+            "tools_used": "search,search",  # missed calc; 1 error
+            "tool_error_count": 1,
+            "manual_correct": "false",
+            "reasoning_score": "2",
+            "error_category": "calc_error_or_skipped",
+        },
+    ]
+    summary = compute_summary_metrics(rows)
+    assert summary["total_tool_calls"] == 4
+    assert summary["total_tool_errors"] == 1
+    assert summary["tool_call_accuracy"] == 0.75
+    assert summary["tool_selection_accuracy"] == 0.5
+
+    vanilla_summary = compute_summary_metrics(
+        [
+            {
+                "type": "factual",
+                "tool_focus": "search+read",
+                "status": "success",
+                "steps_taken": 1,
+                "duration_seconds": 2.0,
+                "tools_used": "",
+                "tool_error_count": 0,
+                "manual_correct": "false",
+                "reasoning_score": "2",
+                "error_category": "wrong_or_incomplete_reasoning",
+            }
+        ]
+    )
+    assert vanilla_summary["total_tool_calls"] == 0
+    assert vanilla_summary["tool_call_accuracy"] is None
+    assert vanilla_summary["tool_selection_accuracy"] == 0.0
 
 
 def test_run_evaluation_saves_traces_csv_and_resumes(tmp_path: Path) -> None:
