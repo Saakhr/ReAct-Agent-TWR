@@ -101,6 +101,7 @@ Core dependencies in `requirements.txt` (pinned exact versions):
 - `ollama==0.6.4` (local Ollama backend)
 - `openai==3.61.0` (OpenAI-compatible client used for OpenRouter)
 - `python-dotenv==1.2.4` (`.env` configuration loading)
+- `gradio==6.33.0` (Gradio web interface in `src/app.py`)
 - `pytest==9.2.0` (unit and integration testing)
 
 For local runs with Ollama (`AGENT_DEFAULT_MODEL = "llama3"`), ensure an Ollama server is running with `llama3` pulled. For OpenRouter runs, copy `.env.example` to `.env`, set `OPENROUTER_API_KEY`, and pass `--provider openrouter` (or set `REACT_PROVIDER=openrouter`).
@@ -133,6 +134,19 @@ python -m src.main --provider openrouter "What is (25 * 4) + 17?"
 # Interactive REPL mode
 python -m src.main
 ```
+
+### Run the Web UI (Gradio)
+```bash
+# Launch the Gradio web interface (opens on http://127.0.0.1:7860)
+python -m src.app
+
+# Or run directly:
+python src/app.py
+
+# Optional: override the default port (7860)
+GRADIO_SERVER_PORT=7861 python -m src.app
+```
+Once launched, open `http://127.0.0.1:7860` in your browser. You can switch between `ollama` and `openrouter` providers, select or enter a model, and adjust `max_steps` and `temperature` from the sidebar.
 
 Or from Python:
 ```python
