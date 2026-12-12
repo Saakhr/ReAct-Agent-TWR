@@ -1,3 +1,16 @@
+---
+title: ReAct-Agent-TWR
+emoji: 🔍
+colorFrom: red
+colorTo: blue
+sdk: gradio
+sdk_version: 6.33.0
+python_version: "3.12"
+app_file: app.py
+pinned: false
+license: mit
+---
+
 # ReAct-Agent-TWR
 
 **ReAct-Agent-TWR** is a Python **ReAct (Reason + Act)** web research agent built to answer multi-step factual and computational questions by combining LLM reasoning with external tools.
@@ -147,6 +160,9 @@ python src/app.py
 GRADIO_SERVER_PORT=7861 python -m src.app
 ```
 Once launched, open `http://127.0.0.1:7860` in your browser. You can switch between `ollama` and `openrouter` providers, select or enter a model, and adjust `max_steps` and `temperature` from the sidebar.
+
+### Deploy on Hugging Face Spaces
+The repository includes [`app.py`](app.py) and Hugging Face Spaces YAML metadata at the top of this README (`sdk: gradio`, `sdk_version: 6.33.0`, `app_file: app.py`). When `SPACE_ID` is present, [`src/app.py`](src/app.py) automatically binds `0.0.0.0` and defaults to `openrouter`. Set `OPENROUTER_API_KEY` in Space **Settings → Variables and secrets** (or enter a key in the sidebar).
 
 Or from Python:
 ```python

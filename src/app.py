@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+try:
+    import spaces as _spaces  # Must load before any CUDA imports on ZeroGPU Spaces
+except ImportError:
+    _spaces = None
+
 import html
 import json
 import os
@@ -621,6 +626,29 @@ def format_status_summary(result: AgentResult, elapsed: float) -> str:
     )
 
 
+def is_hf_space() -> bool:
+    """Return True when running inside a Hugging Face Spaces container."""
+    return bool((os.environ.get("SPACE_ID") or "").strip())
+
+
+def resolve_server_name() -> str:
+    """Resolve the bind host (``0.0.0.0`` on HF Spaces, ``127.0.0.1`` locally)."""
+    explicit = (os.environ.get("GRADIO_SERVER_NAME") or "").strip()
+    if explicit:
+        return explicit
+    return "0.0.0.0" if is_hf_space() else "127.0.0.1"
+
+
+def resolve_ui_default_provider() -> str:
+    """Resolve the default UI provider, preferring OpenRouter on HF Spaces."""
+    raw_env = (os.environ.get("REACT_PROVIDER") or "").strip()
+    if raw_env:
+        return resolve_provider(None)
+    if is_hf_space():
+        return "openrouter"
+    return resolve_provider(None)
+
+
 def run_agent_query(
     question: str,
     provider: str = "ollama",
@@ -629,6 +657,7 @@ def run_agent_query(
     temperature: float = config.AGENT_TEMPERATURE,
     save_trace: bool = True,
     llm_fn: Callable[[str], str] | None = None,
+    openrouter_api_key: str = "",
 ) -> tuple[str, str, str, dict[str, Any]]:
     """Run the ReAct agent on ``question`` and return formatted UI outputs."""
     clean_question = (question or "").strip()
@@ -644,11 +673,23 @@ def run_agent_query(
         resolved_provider = resolve_provider(provider)
         requested_model = (model or "").strip() or None
         resolved_model = resolve_model_name(resolved_provider, requested_model)
-        resolved_llm = llm_fn or build_llm_fn(
-            provider=resolved_provider,
-            model=resolved_model,
-            temperature=float(temperature),
-        )
+        clean_api_key = (openrouter_api_key or "").strip()
+        if llm_fn is not None:
+            resolved_llm = llm_fn
+        elif resolved_provider == "openrouter" and clean_api_key:
+            from src.main import build_openrouter_llm
+
+            resolved_llm = build_openrouter_llm(
+                model=resolved_model,
+                temperature=float(temperature),
+                api_key=clean_api_key,
+            )
+        else:
+            resolved_llm = build_llm_fn(
+                provider=resolved_provider,
+                model=resolved_model,
+                temperature=float(temperature),
+            )
         controller = ReActController(
             llm_fn=resolved_llm,
             model=resolved_model,
@@ -680,7 +721,7 @@ def build_demo() -> Any:
     """Construct and return the Gemini-style Gradio ``Blocks`` app."""
     import gradio as gr
 
-    default_provider = resolve_provider(None)
+    default_provider = resolve_ui_default_provider()
     default_choices = get_model_choices(default_provider)
     default_model = _default_ui_model(default_provider)
 
@@ -716,6 +757,12 @@ def build_demo() -> Any:
                     value=default_model,
                     allow_custom_value=True,
                     filterable=True,
+                )
+                api_key_input = gr.Textbox(
+                    label="OpenRouter API Key (optional)",
+                    type="password",
+                    placeholder="Uses Space/env OPENROUTER_API_KEY if blank",
+                    visible=(default_provider == "openrouter"),
                 )
                 max_steps_input = gr.Slider(
                     label="Max Steps",
@@ -806,7 +853,7 @@ def build_demo() -> Any:
             )
             return gr.Dropdown(choices=choices, value=selected), bar
 
-        def _on_provider_change(provider: str) -> tuple[Any, str]:
+        def _on_provider_change(provider: str) -> tuple[Any, str, Any]:
             choices = get_model_choices(provider)
             selected = _default_ui_model(provider)
             bar = (
@@ -815,7 +862,11 @@ def build_demo() -> Any:
                 f"<span class='top-badge'>ReAct Web Agent</span>"
                 f"</div>"
             )
-            return gr.Dropdown(choices=choices, value=selected), bar
+            return (
+                gr.Dropdown(choices=choices, value=selected),
+                bar,
+                gr.Textbox(visible=(provider == "openrouter")),
+            )
 
         def _on_model_change(provider: str, model: str | None) -> str:
             selected = (model or "").strip() or _default_ui_model(provider)
@@ -830,6 +881,7 @@ def build_demo() -> Any:
             question: str,
             provider: str,
             model: str,
+            openrouter_api_key: str,
             max_steps: int,
             temperature: float,
             save_trace: bool,
@@ -855,6 +907,7 @@ def build_demo() -> Any:
                 max_steps=max_steps,
                 temperature=temperature,
                 save_trace=save_trace,
+                openrouter_api_key=openrouter_api_key,
             )
             updated_turns = [*turns, {"question": clean, "answer": answer, "trace": trace}]
             updated_recent = [clean, *[q for q in recent if q != clean]][:8]
@@ -890,7 +943,7 @@ def build_demo() -> Any:
         provider_input.change(
             fn=_on_provider_change,
             inputs=[provider_input],
-            outputs=[model_input, top_bar_html],
+            outputs=[model_input, top_bar_html, api_key_input],
         )
         model_input.change(
             fn=_on_model_change,
@@ -902,6 +955,7 @@ def build_demo() -> Any:
             question_box,
             provider_input,
             model_input,
+            api_key_input,
             max_steps_input,
             temperature_input,
             save_trace_input,
@@ -932,14 +986,25 @@ def build_demo() -> Any:
             ],
         )
 
+        if _spaces is not None:
+            zerogpu_noop_btn = gr.Button("zerogpu_noop", visible=False)
+
+            @_spaces.GPU(duration=1)
+            def _zerogpu_noop() -> None:
+                """No-op ZeroGPU handler required on free ZeroGPU Spaces."""
+                return None
+
+            zerogpu_noop_btn.click(fn=_zerogpu_noop, inputs=[], outputs=[])
+
     return demo
 
 
-def main() -> None:
+def main(demo: Any | None = None) -> None:
     """Launch the Gemini-style ReAct-Agent Gradio web app."""
     port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
-    demo = build_demo()
-    demo.launch(server_name="127.0.0.1", server_port=port, css=CUSTOM_CSS)
+    server_name = resolve_server_name()
+    active_demo = demo if demo is not None else build_demo()
+    active_demo.launch(server_name=server_name, server_port=port, css=CUSTOM_CSS)
 
 
 if __name__ == "__main__":

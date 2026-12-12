@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import importlib
+
 from src.app import (
+    build_demo,
     extract_sources_from_trace,
     format_conversation_html,
     format_trace_html,
     format_trace_markdown,
     get_model_choices,
+    is_hf_space,
+    resolve_server_name,
+    resolve_ui_default_provider,
     run_agent_query,
 )
 
@@ -81,4 +87,59 @@ def test_format_conversation_and_sources() -> None:
 def test_format_trace_helpers_empty() -> None:
     assert format_trace_markdown({"steps": []}) == "_No reasoning steps recorded._"
     assert "No reasoning steps" in format_trace_html({"steps": []})
+
+
+def test_hf_space_host_and_provider_resolution(monkeypatch) -> None:
+    monkeypatch.delenv("SPACE_ID", raising=False)
+    monkeypatch.delenv("GRADIO_SERVER_NAME", raising=False)
+    monkeypatch.delenv("REACT_PROVIDER", raising=False)
+
+    assert not is_hf_space()
+    assert resolve_server_name() == "127.0.0.1"
+    assert resolve_ui_default_provider() == "ollama"
+
+    monkeypatch.setenv("SPACE_ID", "user/react-agent-twr")
+    assert is_hf_space()
+    assert resolve_server_name() == "0.0.0.0"
+    assert resolve_ui_default_provider() == "openrouter"
+
+    monkeypatch.setenv("REACT_PROVIDER", "ollama")
+    monkeypatch.setenv("GRADIO_SERVER_NAME", "127.0.0.1")
+    assert resolve_server_name() == "127.0.0.1"
+    assert resolve_ui_default_provider() == "ollama"
+
+
+def test_run_agent_query_forwards_openrouter_api_key(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_build_openrouter_llm(model: str, temperature: float, api_key: str | None = None):
+        captured["model"] = model
+        captured["temperature"] = temperature
+        captured["api_key"] = api_key
+        return lambda _: "Thought: I now know the final answer.\nFinal Answer: ok"
+
+    monkeypatch.setattr("src.main.build_openrouter_llm", fake_build_openrouter_llm)
+
+    answer, status, _, _ = run_agent_query(
+        question="hi",
+        provider="openrouter",
+        model="nvidia/nemotron-3.5-lightning:free",
+        save_trace=False,
+        openrouter_api_key="sk-or-test-key",
+    )
+    assert answer == "ok"
+    assert "status=success" in status
+    assert captured == {
+        "model": "nvidia/nemotron-3.5-lightning:free",
+        "temperature": 0.0,
+        "api_key": "sk-or-test-key",
+    }
+
+
+def test_root_app_entrypoint_builds_demo() -> None:
+    demo = build_demo()
+    assert demo is not None
+    root_app = importlib.import_module("app")
+    assert hasattr(root_app, "demo")
+
 

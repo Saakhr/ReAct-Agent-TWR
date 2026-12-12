@@ -21,6 +21,7 @@ Each ReAct question was executed with `max_steps=8`, `temperature=0.0`, live `dd
 > - Vanilla Ollama: [vanilla_ollama_llama3_raw.csv](results/vanilla_ollama_llama3_raw.csv) · [vanilla_ollama_llama3_summary.json](results/vanilla_ollama_llama3_summary.json) · [traces/vanilla_ollama_llama3/](../traces/vanilla_ollama_llama3/)
 > - Vanilla OpenRouter: [vanilla_openrouter_nemotron_lightning_raw.csv](results/vanilla_openrouter_nemotron_lightning_raw.csv) · [vanilla_openrouter_nemotron_lightning_summary.json](results/vanilla_openrouter_nemotron_lightning_summary.json) · [traces/vanilla_openrouter_nemotron_lightning/](../traces/vanilla_openrouter_nemotron_lightning/)
 > - Cross-Run Summary: [comparison_summary.json](results/comparison_summary.json)
+> - Web UI & Hosting: Gradio interface in [`src/app.py`](../src/app.py) and Hugging Face Spaces entrypoint in [`app.py`](../app.py), hosted at [huggingface.co/spaces/Saakhr/ReAct-Agent-TWR](https://huggingface.co/spaces/Saakhr/ReAct-Agent-TWR) ([static holding page](https://saakhr-react-agent-twr.static.hf.space) pending Academic Community Grant approval in [Discussion #1](https://huggingface.co/spaces/Saakhr/ReAct-Agent-TWR/discussions/1)).
 
 ---
 
